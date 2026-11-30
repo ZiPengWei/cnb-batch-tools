@@ -53,7 +53,7 @@
               :size="14"
             />
             <n-text type="warning">
-              存在冲突，已跳过并取消 PR ({{ summary.conflicts.length }})
+              {{ conflictHeadingText }} ({{ summary.conflicts.length }})
             </n-text>
           </div>
           <AppIcon
@@ -301,6 +301,7 @@ const emit = defineEmits<{
 const finishTitle = computed(() => {
   const s = props.summary
   if (!s) return '合并结果'
+  if (s.cancelled) return '合并已手动停止'
   if (s.ok) {
     if (s.merged.length === 0 && s.noop.length > 0) return '合并完成（无变更）'
     return '合并完成'
@@ -312,6 +313,7 @@ const finishTitle = computed(() => {
 const dialogType = computed<'info' | 'success' | 'warning' | 'error'>(() => {
   const s = props.summary
   if (!s) return 'info'
+  if (s.cancelled) return 'warning'
   if (s.ok) return 'success'
   if (s.merged.length) return 'warning'
   return 'error'
@@ -321,6 +323,20 @@ const retryPairs = computed(() => [
   ...(props.summary?.conflicts || []),
   ...(props.summary?.failures || []),
 ])
+
+const conflictHeadingText = computed(() => {
+  const conflicts = props.summary?.conflicts || []
+  if (!conflicts.some((c) => c.reused)) return '存在冲突，已跳过并取消 PR'
+  if (conflicts.every((c) => c.reused)) return '存在冲突，已跳过（保留已有 PR）'
+  return '存在冲突，已跳过'
+})
+
+const conflictReportTitle = computed(() => {
+  const conflicts = props.summary?.conflicts || []
+  if (!conflicts.some((c) => c.reused)) return '冲突跳过（已取消 PR）'
+  if (conflicts.every((c) => c.reused)) return '冲突跳过（保留已有 PR）'
+  return '冲突跳过'
+})
 
 function prHref(prNumber?: string): string {
   if (!props.repo || !prNumber) return ''
@@ -338,7 +354,7 @@ function buildReport(): string {
   const lines: string[] = []
   lines.push(`CNB 批量合并报告${props.repo ? `（仓库：${props.repo}）` : ''}`)
   lines.push(
-    `结果：成功 ${s.merged.length} · 冲突 ${s.conflicts.length} · 失败 ${s.failures.length} · 无变更 ${s.noop.length}`,
+    `结果：成功 ${s.merged.length} · 冲突 ${s.conflicts.length} · 失败 ${s.failures.length} · 无变更 ${s.noop.length}${s.cancelled ? '（已手动停止）' : ''}`,
   )
   const section = (
     title: string,
@@ -356,7 +372,7 @@ function buildReport(): string {
     }
   }
   section('成功合并', '✓', s.merged)
-  section('冲突跳过（已取消 PR）', '⚠', s.conflicts)
+  section(conflictReportTitle.value, '⚠', s.conflicts)
   section('失败', '✗', s.failures)
   section('无变更跳过', '○', s.noop)
   if (s.message) {

@@ -23,6 +23,7 @@ import {
   NTag,
   NText,
   darkTheme,
+  useMessage,
 } from "naive-ui";
 
 export {
@@ -50,4 +51,5 @@ export {
   NTag,
   NText,
   darkTheme,
+  useMessage,
 };

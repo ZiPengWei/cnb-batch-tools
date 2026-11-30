@@ -28,6 +28,7 @@ vi.mock("../src/renderer/ipc/bridge", () => {
       batchMergeLogCallback?.({ runId, text: "step-2", error: true });
       return batchMergeResult;
     },
+    cancelBatchMerge: vi.fn(async () => ({ ok: true })),
     notify: vi.fn(async () => ({ ok: true })),
     setMergeRunning: vi.fn(async () => ({ ok: true })),
     listProjects: vi.fn(async () => ({ items: [] })),
@@ -81,16 +82,18 @@ describe("merge store log wiring", () => {
     expect(store.logLines[99].text).toBe("Log 99");
   });
 
-  it("log() 会正确标记错误日志", () => {
+  it("log() 会正确标记错误日志并保留行内前导缩进", () => {
     setActivePinia(createPinia());
     const store = useMergeStore();
 
     store.log("Normal log");
+    store.log("  [PR #1] 检测 1/30: state=open");
     store.log("Error log", true);
 
-    expect(store.logLines.length).toBe(2);
+    expect(store.logLines.length).toBe(3);
     expect(store.logLines[0].error).toBeFalsy();
-    expect(store.logLines[1].error).toBe(true);
+    expect(store.logLines[1].text).toBe("  [PR #1] 检测 1/30: state=open");
+    expect(store.logLines[2].error).toBe(true);
   });
 
   it("setTargets() 不应清空既有日志（避免结果弹窗日志丢失）", () => {

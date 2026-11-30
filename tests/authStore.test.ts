@@ -24,10 +24,16 @@ vi.mock("../src/renderer/ipc/bridge", () => ({
   setRepoPinned: vi.fn(async () => ({ ok: true })),
   listProjects: vi.fn(async () => ({ items: [] })),
   listBranches: vi.fn(async () => ({ branches: [] })),
+  batchMerge: vi.fn(),
+  cancelBatchMerge: vi.fn(async () => ({ ok: true })),
+  notify: vi.fn(async () => ({ ok: true })),
+  setMergeRunning: vi.fn(async () => ({ ok: true })),
   onBatchMergeLog: vi.fn(() => () => {}),
 }));
 
 import { CNB_AUTH_STORAGE_KEY, useAuthStore } from "../src/renderer/store/auth";
+import { useMergeStore } from "../src/renderer/store/merge";
+import { useProjectsStore } from "../src/renderer/store/projects";
 import { clearAuth } from "../src/renderer/ipc/bridge";
 
 function readStored(): any {
@@ -98,6 +104,44 @@ describe("authStore 认证模式与持久化", () => {
     expect(store.mode).toBe("token");
     expect(localStorage.getItem(CNB_AUTH_STORAGE_KEY)).toBeNull();
     expect(clearAuth).toHaveBeenCalledTimes(1);
+  });
+
+  it("退出登录同时清空 projects 与 merge 内存态，但保留 localStorage 目标分支记忆", async () => {
+    localStorage.setItem(
+      "cnb-repo-targets",
+      JSON.stringify({ "org/repo": ["dev", "test"] }),
+    );
+    const auth = useAuthStore();
+    const projects = useProjectsStore();
+    const merge = useMergeStore();
+
+    await auth.loginViaWeb();
+    projects.items = [
+      { id: "org/repo", display: "org/repo", search: "org/repo", pinyinFull: "", pinyinInitials: "" },
+    ];
+    projects.selectedRepo = "org/repo";
+    projects.selectedProjectName = "org/repo";
+    projects.sourceBranches = ["feat", "dev", "test"];
+    projects.targetBranches = ["feat", "dev", "test"];
+    projects.selectedSourceBranch = "feat";
+    merge.targets = ["feat", "dev", "test"];
+    merge.selectedTargets = ["dev", "test"];
+    merge.targetFilter = "dev";
+
+    await auth.logout();
+
+    expect(projects.items).toEqual([]);
+    expect(projects.selectedRepo).toBe("");
+    expect(projects.sourceBranches).toEqual([]);
+    expect(projects.targetBranches).toEqual([]);
+    expect(projects.selectedSourceBranch).toBe("");
+    expect(merge.targets).toEqual([]);
+    expect(merge.selectedTargets).toEqual([]);
+    expect(merge.targetFilter).toBe("");
+    // 持久化记忆不被清空，同账号重登仍可恢复
+    expect(JSON.parse(localStorage.getItem("cnb-repo-targets") || "{}")).toEqual({
+      "org/repo": ["dev", "test"],
+    });
   });
 
   it("退出登录在主进程清理失败时也完成本地退出", async () => {
@@ -286,6 +330,23 @@ describe("authStore 登录过期弹窗（是否重新登录）", () => {
     expect(vi.mocked(webLogin)).toHaveBeenCalledWith({ forceFresh: true });
     expect(store.connected).toBe(true);
     expect(store.mode).toBe("cookie");
+  });
+
+  it("Token 模式过期确认不弹网页登录窗，而是回到未连接态并请求展开令牌配置", async () => {
+    const store = useAuthStore();
+    store.mode = "token";
+    store.connected = true;
+    store.promptRelogin("访问令牌已失效", "token");
+    expect(store.expiredMode).toBe("token");
+
+    await store.confirmRelogin();
+
+    expect(store.expiredMessage).toBe("");
+    expect(store.connected).toBe(false);
+    expect(store.mode).toBe("token");
+    expect(store.reconfigTokenRequested).toBe(1);
+    const { webLogin } = await import("../src/renderer/ipc/bridge");
+    expect(vi.mocked(webLogin)).not.toHaveBeenCalled();
   });
 
   it("重新登录成功后清空过期提示", async () => {

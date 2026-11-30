@@ -1,5 +1,7 @@
 export type MergePair = { source: string; target: string };
 
+export type MergeStyle = "merge" | "squash" | "rebase";
+
 export type MergeNoop = {
   type: "noop";
   source: string;
@@ -13,6 +15,8 @@ export type MergeConflict = {
   target: string;
   reason: string;
   prNumber?: string;
+  /** true 表示复用已有 Open PR，跳过时未自动关闭 */
+  reused?: boolean;
 };
 
 export type MergeFailure = {
@@ -21,6 +25,8 @@ export type MergeFailure = {
   target: string;
   reason: string;
   prNumber?: string;
+  /** true 表示复用已有 Open PR，失败时未自动关闭 */
+  reused?: boolean;
 };
 
 export type MergeMerged = {
@@ -44,4 +50,6 @@ export type MergeResult = {
   conflicts: MergeConflict[];
   noop: MergeNoop[];
   failures: MergeFailure[];
+  /** true 表示本次批量合并被用户中途手动停止 */
+  cancelled?: boolean;
 };

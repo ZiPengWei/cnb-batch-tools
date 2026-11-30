@@ -11,6 +11,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 vi.mock("../src/renderer/ipc/bridge", () => ({
   batchMerge: vi.fn(),
+  cancelBatchMerge: vi.fn(async () => ({ ok: true })),
   onBatchMergeLog: vi.fn(() => () => {}),
   notify: vi.fn(async () => ({ ok: true })),
   setMergeRunning: vi.fn(async () => ({ ok: true })),
@@ -195,6 +196,63 @@ describe("重开窗口后的恢复链（真实时序）", () => {
     await projects.selectProject({ id: REPO, display: REPO });
     expect(projects.selectedSourceBranch).toBe("wzpz-fix");
     expect(readLast()).toMatchObject({ repo: REPO, sourceBranch: "wzpz-fix" });
+  });
+
+  it("快速连续切换仓库 A -> B 时，慢请求 A 晚于 B 返回不会覆盖 B 的分支与加载态", async () => {
+    const projects = useProjectsStore();
+
+    let resolveA!: (v: { branches: string[] }) => void;
+    let resolveB!: (v: { branches: string[] }) => void;
+    vi.mocked(listBranches).mockImplementation(({ repo }) => {
+      if (repo === "org/repo-a") {
+        return new Promise((r) => {
+          resolveA = r;
+        });
+      }
+      return new Promise((r) => {
+        resolveB = r;
+      });
+    });
+
+    const pA = projects.selectProject({ id: "org/repo-a", display: "org/repo-a" });
+    const pB = projects.selectProject({ id: "org/repo-b", display: "org/repo-b" });
+
+    // B 尚未返回时先让 A 晚到，或者 B 先返回后再让 A 返回
+    resolveB({ branches: ["b-main", "b-dev"] });
+    await pB;
+    expect(projects.selectedRepo).toBe("org/repo-b");
+    expect(projects.sourceBranches).toEqual(["b-main", "b-dev"]);
+    expect(projects.sourceBranchesLoading).toBe(false);
+
+    // 旧请求 A 迟到返回：不得覆盖 B 的分支列表
+    resolveA({ branches: ["a-old-1", "a-old-2"] });
+    await pA;
+    expect(projects.selectedRepo).toBe("org/repo-b");
+    expect(projects.sourceBranches).toEqual(["b-main", "b-dev"]);
+    expect(projects.targetBranches).toEqual(["b-main", "b-dev"]);
+  });
+
+  it("切换账号后新仓库列表不含原选中仓库时自动清空旧仓库与分支残留", async () => {
+    const projects = useProjectsStore();
+    projects.selectedRepo = "orgA/old-repo";
+    projects.selectedProjectName = "orgA/old-repo";
+    projects.selectedSourceBranch = "feat/a";
+    projects.sourceBranches = ["feat/a", "dev"];
+    projects.targetBranches = ["feat/a", "dev"];
+
+    vi.mocked(listProjects).mockResolvedValue({
+      items: [
+        { id: "orgB/new-repo", display: "orgB/new-repo", search: "orgb/new-repo", pinyinFull: "", pinyinInitials: "" },
+      ],
+    });
+
+    await projects.loadProjects();
+
+    expect(projects.selectedRepo).toBe("");
+    expect(projects.selectedProjectName).toBe("");
+    expect(projects.selectedSourceBranch).toBe("");
+    expect(projects.sourceBranches).toEqual([]);
+    expect(projects.targetBranches).toEqual([]);
   });
 });
 

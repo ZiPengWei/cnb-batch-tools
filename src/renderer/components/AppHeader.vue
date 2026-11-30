@@ -53,6 +53,12 @@
                       发现新版本 v{{ latestVersion }}
                     </n-text>
                   </div>
+                  <div
+                    v-if="releaseNotes.trim()"
+                    class="update-notes-box"
+                  >
+                    {{ releaseNotes.trim() }}
+                  </div>
                   <template v-if="updateDownloadPhase === 'downloading'">
                     <n-progress
                       :border-radius="6"
@@ -69,6 +75,7 @@
                   <template v-else-if="updateDownloadPhase === 'downloaded'">
                     <n-button
                       block
+                      :disabled="installingUpdate || mergeRunning"
                       :loading="installingUpdate"
                       type="success"
                       @click="emit('install-update')"
@@ -76,7 +83,11 @@
                       重启并安装
                     </n-button>
                     <n-text depth="3">
-                      已就绪，点击后自动替换并重启
+                      {{
+                        mergeRunning
+                          ? '合并进行中，请等待合并完成后再重启安装'
+                          : '已就绪，点击后自动替换并重启'
+                      }}
                     </n-text>
                   </template>
                   <n-button
@@ -146,6 +157,33 @@
           </div>
         </div>
 
+        <button
+          aria-label="本地项目 Push 监听"
+          class="watch-trigger-btn"
+          :class="{
+            'is-active': watchEnabledCount > 0,
+            'is-running': watchRunning,
+            'has-alert': watchHasAlert,
+          }"
+          title="本地项目 Push 监听（自动合并到可选目标分支）"
+          type="button"
+          @click="emit('open-watch')"
+        >
+          <AppIcon
+            name="radar"
+            :size="14"
+          />
+          <span class="watch-trigger-label">本地监听</span>
+          <span
+            v-if="watchEnabledCount > 0"
+            class="watch-trigger-count wb-mono"
+          >{{ watchEnabledCount }}</span>
+          <span
+            v-if="watchHasAlert"
+            class="watch-alert-dot"
+          />
+        </button>
+
         <n-popover
           v-model:show="historyOpen"
           placement="bottom-end"
@@ -171,7 +209,17 @@
           <div class="history-popover">
             <div class="history-pop-head">
               <span class="history-pop-title">最近合并记录</span>
-              <span class="history-pop-badge wb-mono">{{ history.length }} 条</span>
+              <div class="history-pop-head-right">
+                <span class="history-pop-badge wb-mono">{{ history.length }} 条</span>
+                <button
+                  v-if="history.length"
+                  class="history-clear-btn"
+                  type="button"
+                  @click="emit('clear-history')"
+                >
+                  清空
+                </button>
+              </div>
             </div>
             <div
               v-if="recentHistory.length"
@@ -191,10 +239,16 @@
                 />
                 <div class="timeline-content">
                   <div class="timeline-top">
-                    <span
-                      class="timeline-repo wb-mono wb-ellipsis"
-                      :title="item.repo"
-                    >{{ item.repo }}</span>
+                    <div class="timeline-repo-wrap">
+                      <span
+                        v-if="item.auto"
+                        class="timeline-auto-tag"
+                      >自动</span>
+                      <span
+                        class="timeline-repo wb-mono wb-ellipsis"
+                        :title="item.repo"
+                      >{{ item.repo }}</span>
+                    </div>
                     <span class="timeline-time">
                       {{ formatRelativeTime(item.ts) }}
                     </span>
@@ -478,10 +532,20 @@ const props = withDefaults(
     closeActionOptions: Array<{ label: string; value: CloseAction }>
     themeMode: ThemeMode
     history?: MergeHistoryEntry[]
+    releaseNotes?: string
+    mergeRunning?: boolean
+    watchEnabledCount?: number
+    watchRunning?: boolean
+    watchHasAlert?: boolean
   }>(),
   {
     isMac: false,
     history: () => [],
+    releaseNotes: '',
+    mergeRunning: false,
+    watchEnabledCount: 0,
+    watchRunning: false,
+    watchHasAlert: false,
   },
 )
 
@@ -495,12 +559,14 @@ const emit = defineEmits<{
   (e: 'open-release'): void
   (e: 'cycle-theme'): void
   (e: 'apply-history', item: MergeHistoryEntry): void
+  (e: 'clear-history'): void
+  (e: 'open-watch'): void
 }>()
 
 const auth = useAuthStore()
 const historyOpen = ref(false)
 
-const recentHistory = computed(() => props.history.slice(0, 10))
+const recentHistory = computed(() => props.history)
 
 function onSelectHistory(item: MergeHistoryEntry) {
   historyOpen.value = false
@@ -661,6 +727,20 @@ const themeTooltip = computed(() => {
   font-size: 12px;
 }
 
+.update-notes-box {
+  max-height: 140px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: var(--wb-radius-sm);
+  border: 1px solid var(--wb-divider);
+  background-color: var(--wb-bg-sunken);
+  color: var(--wb-text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .history-popover {
   width: 340px;
 }
@@ -672,6 +752,31 @@ const themeTooltip = computed(() => {
   padding-bottom: 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid var(--wb-divider);
+}
+
+.history-pop-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.history-clear-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--wb-text-3);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    color var(--wb-transition),
+    background-color var(--wb-transition);
+}
+
+.history-clear-btn:hover {
+  color: var(--wb-danger);
+  background-color: var(--wb-danger-soft);
 }
 
 .history-pop-title {
@@ -779,6 +884,25 @@ const themeTooltip = computed(() => {
   gap: 8px;
 }
 
+.timeline-repo-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.timeline-auto-tag {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--wb-accent-border);
+  background-color: var(--wb-accent-soft);
+  color: var(--wb-accent-text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
 .timeline-repo {
   font-size: 12px;
   font-weight: 600;
@@ -852,6 +976,84 @@ const themeTooltip = computed(() => {
 
 .win-close-select {
   width: 146px;
+}
+
+.watch-trigger-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--wb-radius-sm);
+  border: 1px solid var(--wb-border);
+  background-color: transparent;
+  color: var(--wb-text-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--wb-transition),
+    border-color var(--wb-transition),
+    color var(--wb-transition),
+    transform 140ms var(--wb-ease-out);
+}
+
+.watch-trigger-btn:hover {
+  background-color: var(--wb-row-hover);
+  border-color: var(--wb-border-strong);
+  color: var(--wb-text-1);
+}
+
+.watch-trigger-btn:active {
+  transform: scale(0.97);
+}
+
+.watch-trigger-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--wb-accent-ring);
+}
+
+.watch-trigger-btn.is-active {
+  border-color: var(--wb-accent-border);
+  background-color: var(--wb-accent-soft);
+  color: var(--wb-accent-text);
+}
+
+.watch-trigger-btn.is-running {
+  box-shadow: 0 0 0 2px var(--wb-accent-ring);
+}
+
+.watch-trigger-btn.has-alert {
+  border-color: var(--wb-danger);
+}
+
+.watch-trigger-label {
+  white-space: nowrap;
+}
+
+.watch-trigger-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background-color: var(--wb-bg-elevated);
+  color: var(--wb-accent-text);
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.watch-alert-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background-color: var(--wb-danger);
+  box-shadow: 0 0 0 2px var(--wb-bg-elevated);
 }
 
 .header-icon-btn {

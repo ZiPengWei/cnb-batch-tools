@@ -21,7 +21,19 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
           </div>
         </div>
         <div data-v-3978ac42="" class="header-actions no-drag">
-          <!--v-if-->
+          <!--v-if--><button data-v-3978ac42="" aria-label="本地项目 Push 监听" class="watch-trigger-btn" title="本地项目 Push 监听（自动合并到可选目标分支）" type="button"><svg data-v-5ede0785="" data-v-3978ac42="" aria-hidden="true" class="app-icon" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="14">
+              <path d="M19.07 4.93A10 10 0 0 0 6.99 3.34" data-v-5ede0785=""></path>
+              <path d="M4 6h.01" data-v-5ede0785=""></path>
+              <path d="M2.29 9.62A10 10 0 1 0 21.31 8.35" data-v-5ede0785=""></path>
+              <path d="M16.24 7.76A6 6 0 1 0 8.23 16.67" data-v-5ede0785=""></path>
+              <path d="M12 18h.01" data-v-5ede0785=""></path>
+              <path d="M17.99 11.66A6 6 0 0 1 15.77 16.67" data-v-5ede0785=""></path>
+              <circle cx="12" cy="12" r="2" data-v-5ede0785=""></circle>
+              <path d="m13.41 10.59 5.66-5.66" data-v-5ede0785=""></path>
+            </svg><span data-v-3978ac42="" class="watch-trigger-label">本地监听</span>
+            <!--v-if-->
+            <!--v-if-->
+          </button>
           <!----><button data-v-3978ac42="" aria-label="最近合并历史" class="header-icon-btn" title="最近合并历史" type="button"><svg data-v-5ede0785="" data-v-3978ac42="" aria-hidden="true" class="app-icon" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="15">
               <path data-v-5ede0785="" d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
               <path data-v-5ede0785="" d="M3 3v5h5"></path>
@@ -50,12 +62,15 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
       <main data-v-ee14a773="" class="workbench-grid triple-row">
         <section data-v-6a11fe96="" data-v-ee14a773="" class="wb-col" data-col="repo">
           <div data-v-6a11fe96="" class="wb-col-header">
-            <div data-v-6a11fe96="" class="wb-col-heading"><span data-v-6a11fe96="" class="wb-col-step wb-mono is-done">1.</span> <span data-v-6a11fe96="" class="wb-col-title">选择仓库</span><span data-v-6a11fe96="" class="wb-col-count wb-mono">0</span></div><button data-v-6a11fe96="" class="wb-col-action-btn" type="button"><svg data-v-5ede0785="" data-v-6a11fe96="" aria-hidden="true" class="app-icon" fill="none" height="12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="12">
-                <path data-v-5ede0785="" d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
-                <path data-v-5ede0785="" d="M3 3v5h5"></path>
-                <path data-v-5ede0785="" d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
-                <path data-v-5ede0785="" d="M16 16h5v5"></path>
-              </svg><span data-v-6a11fe96="">刷新</span></button>
+            <div data-v-6a11fe96="" class="wb-col-heading"><span data-v-6a11fe96="" class="wb-col-step wb-mono is-done">1.</span> <span data-v-6a11fe96="" class="wb-col-title">选择仓库</span><span data-v-6a11fe96="" class="wb-col-count wb-mono">0</span></div>
+            <div data-v-6a11fe96="" class="col-header-actions">
+              <!--v-if--><button data-v-6a11fe96="" class="wb-col-action-btn" type="button"><svg data-v-5ede0785="" data-v-6a11fe96="" aria-hidden="true" class="app-icon" fill="none" height="12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="12">
+                  <path data-v-5ede0785="" d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+                  <path data-v-5ede0785="" d="M3 3v5h5"></path>
+                  <path data-v-5ede0785="" d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+                  <path data-v-5ede0785="" d="M16 16h5v5"></path>
+                </svg><span data-v-6a11fe96="">刷新</span></button>
+            </div>
           </div>
           <div data-v-6a11fe96="" class="wb-col-search">
             <div data-v-b6dfb5b4="" data-v-6a11fe96="" class="filter-input-wrap">
@@ -75,7 +90,7 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
                       </transition-stub>
                     </div>
                     <!---->
-                    <!----><kbd data-v-b6dfb5b4="" class="filter-kbd wb-mono">⌘F</kbd>
+                    <!----><kbd data-v-b6dfb5b4="" class="filter-kbd wb-mono">⌘1</kbd>
                     <!---->
                     <!---->
                   </div>
@@ -132,8 +147,7 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
                       </transition-stub>
                     </div>
                     <!---->
-                    <!---->
-                    <!---->
+                    <!----><kbd data-v-b6dfb5b4="" class="filter-kbd wb-mono">⌘2</kbd>
                     <!---->
                     <!---->
                   </div>
@@ -162,7 +176,19 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
           <div data-v-e0597b77="" class="wb-col-header">
             <div data-v-e0597b77="" class="wb-col-heading"><span data-v-e0597b77="" class="wb-col-step wb-mono is-done">3.</span> <span data-v-e0597b77="" class="wb-col-title">选择目标分支</span><span data-v-e0597b77="" class="wb-col-count is-active wb-mono">1</span></div>
             <div data-v-e0597b77="" class="col-header-actions">
-              <!--v-if--><button data-v-e0597b77="" class="wb-col-action-btn" type="button"> 全选当前 </button><button data-v-e0597b77="" class="wb-col-action-btn is-muted" type="button"> 清空 </button>
+              <!--v-if-->
+              <!----><button data-v-e0597b77="" aria-label="配置核心环境分支" class="wb-col-action-btn is-muted" title="自定义核心环境分支" type="button"><svg data-v-5ede0785="" data-v-e0597b77="" aria-hidden="true" class="app-icon" fill="none" height="11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="11">
+                  <line x1="4" x2="4" y1="21" y2="14" data-v-5ede0785=""></line>
+                  <line x1="4" x2="4" y1="10" y2="3" data-v-5ede0785=""></line>
+                  <line x1="12" x2="12" y1="21" y2="12" data-v-5ede0785=""></line>
+                  <line x1="12" x2="12" y1="8" y2="3" data-v-5ede0785=""></line>
+                  <line x1="20" x2="20" y1="21" y2="16" data-v-5ede0785=""></line>
+                  <line x1="20" x2="20" y1="12" y2="3" data-v-5ede0785=""></line>
+                  <line x1="1" x2="7" y1="14" y2="14" data-v-5ede0785=""></line>
+                  <line x1="9" x2="15" y1="8" y2="8" data-v-5ede0785=""></line>
+                  <line x1="17" x2="23" y1="16" y2="16" data-v-5ede0785=""></line>
+                </svg></button>
+              <!----><button data-v-e0597b77="" class="wb-col-action-btn is-selected" title="当前可见分支已全选，再次点击取消勾选" type="button"> 全选当前 </button><button data-v-e0597b77="" class="wb-col-action-btn is-muted" type="button"> 清空 </button>
             </div>
           </div>
           <div data-v-e0597b77="" class="wb-col-search">
@@ -185,8 +211,7 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
                           </transition-stub>
                         </div>
                         <!---->
-                        <!---->
-                        <!---->
+                        <!----><kbd data-v-b6dfb5b4="" class="filter-kbd wb-mono">⌘3</kbd>
                         <!---->
                         <!---->
                       </div>
@@ -237,6 +262,7 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
         </div>
       </footer>
     </div>
+    <!---->
     <!---->
     <!---->
     <!---->

@@ -20,8 +20,8 @@
         <button
           v-if="hasSelectableCore"
           class="wb-col-action-btn is-env"
-          :disabled="allCoreSelected"
-          title="一键勾选所有可选核心环境分支（dev / test / gray）"
+          :class="{ 'is-selected': allCoreSelected }"
+          :title="coreBtnTitle"
           type="button"
           @click="emit('select-core')"
         >
@@ -31,9 +31,68 @@
           />
           <span>核心环境</span>
         </button>
+        <n-popover
+          v-model:show="corePopOpen"
+          placement="bottom-end"
+          trigger="click"
+        >
+          <template #trigger>
+            <button
+              aria-label="配置核心环境分支"
+              class="wb-col-action-btn is-muted"
+              title="自定义核心环境分支"
+              type="button"
+            >
+              <AppIcon
+                name="sliders"
+                :size="11"
+              />
+            </button>
+          </template>
+          <div class="core-config-popover">
+            <div class="core-pop-head">
+              <span class="core-pop-title">核心环境分支</span>
+              <button
+                class="core-reset-btn"
+                type="button"
+                @click="onResetCore"
+              >
+                恢复默认
+              </button>
+            </div>
+            <n-input
+              v-model:value="coreDraft"
+              placeholder="逗号或空格分隔，如 dev, test, uat, gray"
+              @keydown.enter.prevent="onSaveCore"
+            />
+            <div class="core-preset-list">
+              <button
+                v-for="preset in corePresetCandidates"
+                :key="preset"
+                class="core-preset-chip wb-mono"
+                :class="{ 'is-active': parsedDraftLowerSet.has(preset) }"
+                type="button"
+                @click="togglePreset(preset)"
+              >
+                {{ preset }}
+              </button>
+            </div>
+            <div class="core-pop-footer">
+              <n-button
+                block
+                type="primary"
+                @click="onSaveCore"
+              >
+                保存配置
+              </n-button>
+            </div>
+          </div>
+        </n-popover>
         <button
           class="wb-col-action-btn"
+          :class="{ 'is-selected': allVisibleSelected }"
           :disabled="!hasVisibleBranch"
+          :title="allVisibleSelected ? '当前可见分支已全选，再次点击取消勾选' : '全选当前列表可见分支'"
           type="button"
           @click="emit('select-visible')"
         >
@@ -57,6 +116,8 @@
             ref="filterRef"
             :model-value="filter"
             placeholder="过滤目标分支..."
+            :shortcut="shortcut"
+            @navigate="emit('keydown', $event)"
             @update:model-value="emit('update:filter', $event)"
           />
         </div>
@@ -215,7 +276,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { getBranchTone, type BranchTone } from '../utils/branchMatch'
-import { NButton, NText } from '../ui/naive'
+import { NButton, NInput, NPopover, NText } from '../ui/naive'
 import AppIcon from './AppIcon.vue'
 import EmptyState from './EmptyState.vue'
 import FilterInput, { type FilterInputExposed } from './FilterInput.vue'
@@ -245,14 +306,20 @@ const props = withDefaults(
     error: string
     kbdActiveKey: string
     stepState?: 'pending' | 'active' | 'done'
+    shortcut?: string
+    coreBranches?: string[]
   }>(),
   {
     stepState: 'pending',
+    shortcut: '',
+    coreBranches: () => ['dev', 'test', 'gray'],
   },
 )
 
 const emit = defineEmits<{
   (e: 'update:filter', v: string): void
+  (e: 'update:coreBranches', list: string[]): void
+  (e: 'reset-core-branches'): void
   (e: 'select-core'): void
   (e: 'select-visible'): void
   (e: 'clear'): void
@@ -263,7 +330,54 @@ const emit = defineEmits<{
 
 const filterRef = ref<FilterInputExposed | null>(null)
 const onlySelected = ref(false)
+const corePopOpen = ref(false)
+const coreDraft = ref(props.coreBranches.join(', '))
+const corePresetCandidates = ['dev', 'test', 'sit', 'uat', 'staging', 'gray', 'pre', 'prod']
 const scrollStyle = { overflowY: 'auto' as const }
+
+function parseCoreDraft(text: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of String(text || '').split(/[\s,，、;；]+/)) {
+    const clean = part.trim()
+    if (!clean) continue
+    const k = clean.toLowerCase()
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push(clean)
+  }
+  return out
+}
+
+const parsedDraftList = computed(() => parseCoreDraft(coreDraft.value))
+const parsedDraftLowerSet = computed(
+  () => new Set(parsedDraftList.value.map((s) => s.toLowerCase())),
+)
+
+watch(
+  () => corePopOpen.value,
+  (open) => {
+    if (open) coreDraft.value = props.coreBranches.join(', ')
+  },
+)
+
+function togglePreset(preset: string) {
+  const list = parsedDraftList.value.slice()
+  const idx = list.findIndex((s) => s.toLowerCase() === preset.toLowerCase())
+  if (idx >= 0) list.splice(idx, 1)
+  else list.push(preset)
+  coreDraft.value = list.join(', ')
+}
+
+function onSaveCore() {
+  emit('update:coreBranches', parsedDraftList.value)
+  corePopOpen.value = false
+}
+
+function onResetCore() {
+  emit('reset-core-branches')
+  corePopOpen.value = false
+}
 
 const selectedSet = computed(() => new Set(props.selectedTargets))
 
@@ -298,6 +412,11 @@ const allCoreSelected = computed(
     selectableCoreNames.value.length > 0 &&
     selectableCoreNames.value.every((n) => selectedSet.value.has(n)),
 )
+const coreBtnTitle = computed(() =>
+  allCoreSelected.value
+    ? '已全选核心环境分支，再次点击取消勾选'
+    : `一键勾选所有可选核心环境分支（${props.coreBranches.join(' / ')}）`,
+)
 
 const visibleRows = computed<EnrichedTargetRow[]>(() => {
   const base = onlySelected.value
@@ -312,6 +431,21 @@ const visibleRows = computed<EnrichedTargetRow[]>(() => {
       : { ...row, tone: getBranchTone(row.name) },
   )
 })
+
+const selectableVisibleNames = computed(() =>
+  visibleRows.value
+    .filter(
+      (row): row is { type: 'branch'; name: string; isCore: boolean; tone: BranchTone } =>
+        row.type === 'branch' && row.name !== props.selectedSourceBranch,
+    )
+    .map((row) => row.name),
+)
+
+const allVisibleSelected = computed(
+  () =>
+    selectableVisibleNames.value.length > 0 &&
+    selectableVisibleNames.value.every((n) => selectedSet.value.has(n)),
+)
 
 const hasVisibleBranch = computed(() =>
   visibleRows.value.some((row) => row.type === 'branch'),
@@ -330,6 +464,90 @@ defineExpose<TargetBranchColumnExposed>({ focusFilter })
   align-items: center;
   gap: 2px;
   flex: 0 0 auto;
+}
+
+.wb-col-action-btn.is-selected {
+  background-color: var(--wb-accent-soft);
+}
+
+.wb-col-action-btn.is-env.is-selected {
+  background-color: var(--wb-warning-soft);
+}
+
+.core-config-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 276px;
+}
+
+.core-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.core-pop-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wb-text-1);
+}
+
+.core-reset-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--wb-text-3);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    color var(--wb-transition),
+    background-color var(--wb-transition);
+}
+
+.core-reset-btn:hover {
+  color: var(--wb-accent-text);
+  background-color: var(--wb-accent-soft);
+}
+
+.core-preset-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.core-preset-chip {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--wb-border);
+  background-color: var(--wb-bg-sunken);
+  color: var(--wb-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    border-color var(--wb-transition),
+    background-color var(--wb-transition),
+    color var(--wb-transition);
+}
+
+.core-preset-chip:hover {
+  border-color: var(--wb-accent-border);
+  color: var(--wb-text-1);
+}
+
+.core-preset-chip.is-active {
+  border-color: var(--wb-warning-border);
+  background-color: var(--wb-warning-soft);
+  color: var(--wb-warning);
+  font-weight: 600;
+}
+
+.core-pop-footer {
+  padding-top: 2px;
 }
 
 .target-search-row {

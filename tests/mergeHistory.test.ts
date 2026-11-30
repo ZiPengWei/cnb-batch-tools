@@ -10,6 +10,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 vi.mock("../src/renderer/ipc/bridge", () => ({
   batchMerge: vi.fn(),
+  cancelBatchMerge: vi.fn(async () => ({ ok: true })),
   onBatchMergeLog: vi.fn(() => () => {}),
   notify: vi.fn(async () => ({ ok: true })),
   setMergeRunning: vi.fn(async () => ({ ok: true })),
@@ -166,5 +167,22 @@ describe("formatRelativeTime", () => {
 
   it("未来时间戳按 刚刚 处理（容错）", () => {
     expect(formatRelativeTime(now + 86_400_000, now)).toBe("刚刚");
+  });
+
+  it("clearHistory 同时清空内存历史与 localStorage 持久化记录", () => {
+    const store = useMergeStore();
+    store.recordCurrentRun("org/a", ["feat"], {
+      ok: true,
+      merged: [{ source: "feat", target: "dev" }],
+      conflicts: [],
+      failures: [],
+      noop: [],
+    });
+    expect(store.history.length).toBe(1);
+    expect(localStorage.getItem(HISTORY_KEY)).not.toBeNull();
+
+    store.clearHistory();
+    expect(store.history).toEqual([]);
+    expect(localStorage.getItem(HISTORY_KEY)).toBeNull();
   });
 });

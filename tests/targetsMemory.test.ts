@@ -11,6 +11,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 vi.mock("../src/renderer/ipc/bridge", () => ({
   batchMerge: vi.fn(),
+  cancelBatchMerge: vi.fn(async () => ({ ok: true })),
   onBatchMergeLog: vi.fn(() => () => {}),
   notify: vi.fn(async () => ({ ok: true })),
   setMergeRunning: vi.fn(async () => ({ ok: true })),
@@ -125,5 +126,33 @@ describe("merge store 目标分支记忆", () => {
     expect(all["org/r0"]).toBeUndefined(); // 最旧的被淘汰
     expect(all["org/r99"]).toEqual(["main"]);
     expect(Object.keys(all)).toHaveLength(100);
+  });
+
+  it("自定义核心环境分支持久化、恢复默认与 removeSelectedTargets 反选", () => {
+    const projects = useProjectsStore();
+    projects.selectedRepo = "org/a";
+    const merge = useMergeStore();
+
+    expect(merge.coreBranches).toEqual(["dev", "test", "gray"]);
+
+    merge.setCoreBranches(["dev", "sit", "uat", "SIT", "  "]);
+    expect(merge.coreBranches).toEqual(["dev", "sit", "uat"]);
+
+    // 刷新后从 localStorage 恢复自定义列表
+    setActivePinia(createPinia());
+    const reloaded = useMergeStore();
+    expect(reloaded.coreBranches).toEqual(["dev", "sit", "uat"]);
+
+    reloaded.resetCoreBranches();
+    expect(reloaded.coreBranches).toEqual(["dev", "test", "gray"]);
+
+    // removeSelectedTargets 差集移除并持久化
+    const reloadedProjects = useProjectsStore();
+    reloadedProjects.selectedRepo = "org/a";
+    reloaded.setTargets(["dev", "test", "gray", "main"]);
+    reloaded.setSelectedTargets(["dev", "test", "main"]);
+    reloaded.removeSelectedTargets(["dev", "test"]);
+    expect(reloaded.selectedTargets).toEqual(["main"]);
+    expect(readAll()["org/a"]).toEqual(["main"]);
   });
 });

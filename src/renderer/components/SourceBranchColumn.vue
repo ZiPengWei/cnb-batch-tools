@@ -32,6 +32,8 @@
         :disabled="!selectedRepo || loading"
         :model-value="filter"
         placeholder="过滤源分支..."
+        :shortcut="shortcut"
+        @navigate="emit('keydown', $event)"
         @update:model-value="emit('update:filter', $event)"
       />
     </div>
@@ -139,9 +141,11 @@ const props = withDefaults(
     error: string
     kbdActiveKey: string
     stepState?: 'pending' | 'active' | 'done'
+    shortcut?: string
   }>(),
   {
     stepState: 'pending',
+    shortcut: '',
   },
 )
 

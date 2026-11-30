@@ -241,4 +241,52 @@ describe("projects store 仓库置顶", () => {
       JSON.parse(localStorage.getItem("cnb-unpinned-server-pins") || "[]")
     ).toEqual([]);
   });
+
+  it("sortMode 支持在 最近活跃(recent) 与 名称(name) 间切换并持久化", () => {
+    const store = useProjectsStore();
+    store.items = [mkItem("z/recent-first"), mkItem("a/older"), mkItem("m/mid")];
+
+    // 默认 recent：保持服务端活跃顺序
+    expect(store.sortMode).toBe("recent");
+    expect(store.sortedItems.map((p) => p.id)).toEqual([
+      "z/recent-first",
+      "a/older",
+      "m/mid",
+    ]);
+
+    // 切换为名称 A-Z
+    store.toggleSortMode();
+    expect(store.sortMode).toBe("name");
+    expect(localStorage.getItem("cnb-repo-sort-mode")).toBe("name");
+    expect(store.sortedItems.map((p) => p.id)).toEqual([
+      "a/older",
+      "m/mid",
+      "z/recent-first",
+    ]);
+
+    // 重新创建 store 后从 localStorage 恢复
+    setActivePinia(createPinia());
+    const reloaded = useProjectsStore();
+    expect(reloaded.sortMode).toBe("name");
+  });
+
+  it("搜索过滤按相关度打分排序且保持置顶仓库优先", async () => {
+    const store = useProjectsStore();
+    store.items = [
+      mkItem("org/data-export-view"),
+      mkItem("org/my-dev-tool"),
+      mkItem("org/dev"),
+      mkItem("org/dev-admin"),
+    ];
+    await store.togglePin("org/my-dev-tool");
+    store.setFilter("dev");
+
+    // 置顶组在前，未置顶组内按相关度：dev > dev-admin > data-export-view
+    expect(store.sortedItems.map((p) => p.id)).toEqual([
+      "org/my-dev-tool",
+      "org/dev",
+      "org/dev-admin",
+      "org/data-export-view",
+    ]);
+  });
 });

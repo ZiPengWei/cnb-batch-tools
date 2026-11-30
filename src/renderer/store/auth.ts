@@ -1,5 +1,6 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { clearAuth, setAuth, webLogin } from '../ipc/bridge'
+import { useMergeStore } from './merge'
 import { useProjectsStore } from './projects'
 
 const isE2E =
@@ -26,6 +27,10 @@ export const useAuthStore = defineStore('auth', {
     loggingIn: false,
     /** 登录过期提示文案（非空 = 展示"是否重新登录"弹窗） */
     expiredMessage: '',
+    /** 触发过期提示时的认证模式，用于 confirmRelogin 分流 */
+    expiredMode: 'cookie' as 'cookie' | 'token',
+    /** 递增信号：通知顶栏展开认证抽屉并切换到访问令牌页签 */
+    reconfigTokenRequested: 0,
   }),
   actions: {
     async loadLocal() {
@@ -84,30 +89,48 @@ export const useAuthStore = defineStore('auth', {
       } finally {
         this.busy = false
       }
-      if (expired) this.promptRelogin(expired)
+      if (expired) this.promptRelogin(expired, this.mode)
     },
     /**
-     * 登录过期：记录提示文案，由 App.vue 展示"是否重新登录"弹窗。
+     * 登录过期：记录提示文案与失效模式，由 WorkbenchShell 展示提示弹窗。
      * 正在登录/连接流程中忽略（表单已展示错误），已展示时忽略重复通知。
      */
-    promptRelogin(message?: string) {
+    promptRelogin(message?: string, modeHint?: 'cookie' | 'token') {
       if (isE2E) return
       if (this.loggingIn || this.busy) return
       if (this.expiredMessage) return
+      const trimmed = (message || '').trim()
+      const resolvedMode: 'cookie' | 'token' =
+        modeHint === 'cookie' || modeHint === 'token'
+          ? modeHint
+          : trimmed.includes('令牌')
+            ? 'token'
+            : trimmed.includes('网页登录')
+              ? 'cookie'
+              : this.mode
       const fallback =
-        this.mode === 'cookie' ? '网页登录会话已过期' : '访问令牌已失效'
-      this.expiredMessage = (message || '').trim() || fallback
+        resolvedMode === 'cookie' ? '网页登录会话已过期' : '访问令牌已失效'
+      this.expiredMode = resolvedMode
+      this.expiredMessage = trimmed || fallback
     },
     /** 暂不重新登录：关闭过期提示弹窗（凭证保留，可稍后手动登录） */
     dismissRelogin() {
       this.expiredMessage = ''
     },
     /**
-     * 同意重新登录：关闭提示弹窗，并自动弹出 CNB 登录窗口
-     * （forceFresh 清空旧网页会话，确保进入全新登录页）。
+     * 同意重新登录：关闭提示弹窗并按失效模式分流：
+     * - Cookie 模式：自动弹出 CNB 全新网页登录窗口；
+     * - 令牌模式：回到未连接态并请求展开顶栏令牌配置面板。
      */
     async confirmRelogin() {
+      const mode = this.expiredMode
       this.expiredMessage = ''
+      if (mode === 'token') {
+        this.connected = false
+        this.mode = 'token'
+        this.reconfigTokenRequested += 1
+        return
+      }
       await this.loginViaWeb(true)
     },
     saveLocal() {
@@ -203,7 +226,10 @@ export const useAuthStore = defineStore('auth', {
       this.webCookie = ''
       this.mode = 'token'
       this.rememberToken = false
+      this.expiredMessage = ''
       localStorage.removeItem(CNB_AUTH_STORAGE_KEY)
+      useProjectsStore().reset()
+      useMergeStore().reset()
       try {
         await clearAuth()
       } catch {

@@ -49,10 +49,42 @@
               v-for="target in targetBranches"
               :key="target"
               closable
-              type="primary"
+              :type="precheckMap[target]?.totalCommits === 0 ? 'default' : 'primary'"
               @close="emit('remove-target', target)"
             >
-              <span class="wb-mono">{{ target }}</span>
+              <span class="target-tag-inner wb-mono">
+                <span>{{ target }}</span>
+                <span
+                  v-if="precheckLoading && !(target in precheckMap)"
+                  class="precheck-pill is-loading"
+                  title="正在预检领先提交数..."
+                >…</span>
+                <span
+                  v-else-if="precheckMap[target] && precheckMap[target]!.totalCommits > 0"
+                  class="precheck-pill is-ahead"
+                  :title="`源分支领先 ${precheckMap[target]!.totalCommits} 个提交`"
+                >+{{ precheckMap[target]!.totalCommits }}</span>
+                <span
+                  v-else-if="precheckMap[target] && precheckMap[target]!.totalCommits === 0"
+                  class="precheck-pill is-noop"
+                  title="与源分支无新增提交，执行时将自动跳过"
+                >无变更</span>
+                <span
+                  v-if="repo && primarySource"
+                  :aria-label="`查看 ${primarySource} 到 ${target} 的代码差异`"
+                  class="diff-link-btn"
+                  role="button"
+                  tabindex="0"
+                  :title="`在浏览器对比 ${target}...${primarySource}`"
+                  @click.stop="openCompareDiff(target)"
+                  @keydown.enter.stop.prevent="openCompareDiff(target)"
+                >
+                  <AppIcon
+                    name="external-link"
+                    :size="10"
+                  />
+                </span>
+              </span>
             </n-tag>
           </div>
 
@@ -100,6 +132,33 @@
             </span>
           </div>
         </div>
+        <div
+          v-if="!confirmRunning"
+          class="summary-row summary-style-row"
+        >
+          <span class="summary-label">合并方式：</span>
+          <n-radio-group
+            :value="mergeStyle"
+            @update:value="emit('update:mergeStyle', $event)"
+          >
+            <n-radio-button value="merge">
+              普通合并
+            </n-radio-button>
+            <n-radio-button value="squash">
+              压缩合并
+            </n-radio-button>
+            <n-radio-button value="rebase">
+              变基合并
+            </n-radio-button>
+          </n-radio-group>
+        </div>
+      </div>
+
+      <div
+        v-if="allTargetsNoop && !confirmRunning"
+        class="precheck-noop-note"
+      >
+        预检提示：所选目标分支均无新增提交，执行合并将自动跳过。
       </div>
 
       <div class="pr-plan-note">
@@ -209,26 +268,32 @@
 
     <template #action>
       <div class="dialog-actions">
-        <n-button
-          v-if="!confirmRunning"
-          @click="close"
-        >
-          取消
-        </n-button>
-        <n-button
-          v-if="!confirmRunning"
-          type="primary"
-          @click="confirmRun"
-        >
-          确认
-        </n-button>
-        <n-button
-          v-else
-          disabled
-          loading
-        >
-          合并中...
-        </n-button>
+        <template v-if="!confirmRunning">
+          <n-button @click="close">
+            取消
+          </n-button>
+          <n-button
+            type="primary"
+            @click="confirmRun"
+          >
+            确认
+          </n-button>
+        </template>
+        <template v-else>
+          <n-button
+            :disabled="cancelling"
+            type="warning"
+            @click="emit('cancel-run')"
+          >
+            {{ cancelling ? '正在停止...' : '停止后续分支' }}
+          </n-button>
+          <n-button
+            disabled
+            loading
+          >
+            合并中...
+          </n-button>
+        </template>
       </div>
     </template>
   </n-modal>
@@ -240,7 +305,8 @@
  * 用途：批量合并前的确认弹窗，合并过程中实时点亮目标分支状态、推进进度条并滚动终端日志。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import type { MergeHistoryEntry, MergeRunSummary } from '../store/merge'
+import { compareBranchesBatch, openExternal } from '../ipc/bridge'
+import type { MergeHistoryEntry, MergeRunSummary, MergeStyle } from '../store/merge'
 import { formatRelativeTime } from '../store/merge'
 import { parseMergeProgress } from '../utils/branchMatch'
 import {
@@ -249,6 +315,8 @@ import {
   NCollapseTransition,
   NLog,
   NModal,
+  NRadioButton,
+  NRadioGroup,
   NTag,
   NText,
 } from '../ui/naive'
@@ -274,6 +342,8 @@ const props = withDefaults(
     confirmTitle?: string
     runningTitle?: string
     warningText?: string
+    mergeStyle?: MergeStyle
+    cancelling?: boolean
   }>(),
   {
     disableCloseWhenRunning: true,
@@ -284,18 +354,85 @@ const props = withDefaults(
     runningTitle: '正在合并...',
     warningText:
       '注意：每个目标分支独立处理；检测到冲突时将跳过该分支并自动取消对应 PR，其余分支继续合并。',
+    mergeStyle: 'merge',
+    cancelling: false,
   },
 )
 
 const emit = defineEmits<{
   (e: 'update:show', val: boolean): void
+  (e: 'update:mergeStyle', val: MergeStyle): void
   (e: 'run-start'): void
   (e: 'run-finish', summary: MergeRunSummary | null): void
   (e: 'remove-target', name: string): void
+  (e: 'cancel-run'): void
 }>()
 
 const confirmRunning = ref(false)
 const confirmLogEl = ref<HTMLDivElement | null>(null)
+const precheckMap = ref<Record<string, { totalCommits: number } | null>>({})
+const precheckLoading = ref(false)
+let precheckSeq = 0
+
+const primarySource = computed(() => props.sourceBranches[0] || '')
+
+const allTargetsNoop = computed(() => {
+  if (precheckLoading.value || !props.targetBranches.length) return false
+  return props.targetBranches.every((t) => {
+    const item = precheckMap.value[t]
+    return Boolean(item) && item!.totalCommits === 0
+  })
+})
+
+async function runPrecheck() {
+  const seq = ++precheckSeq
+  if (
+    !props.show ||
+    confirmRunning.value ||
+    !props.repo ||
+    !primarySource.value ||
+    !props.targetBranches.length
+  ) {
+    precheckLoading.value = false
+    if (!props.show) precheckMap.value = {}
+    return
+  }
+  precheckLoading.value = true
+  try {
+    const res = await compareBranchesBatch({
+      repo: props.repo,
+      source: primarySource.value,
+      targets: [...props.targetBranches],
+    })
+    if (seq !== precheckSeq) return
+    if (res && typeof res === 'object') {
+      precheckMap.value = res
+    }
+  } catch {
+    /* 预检失败静默降级，不阻塞正常合并 */
+  } finally {
+    if (seq === precheckSeq) precheckLoading.value = false
+  }
+}
+
+function openCompareDiff(target: string) {
+  if (!props.repo || !primarySource.value || !target) return
+  const baseHead = `${encodeURIComponent(target)}...${encodeURIComponent(primarySource.value)}`
+  void openExternal(`https://cnb.cool/${props.repo}/-/compare/${baseHead}`)
+}
+
+watch(
+  [
+    () => props.show,
+    () => props.repo,
+    primarySource,
+    () => props.targetBranches.join('\0'),
+  ],
+  () => {
+    void runPrecheck()
+  },
+  { immediate: true },
+)
 
 const repoRuns = computed(() =>
   props.history.filter((h) => h.repo === props.repo),
@@ -476,6 +613,75 @@ defineExpose<BatchMergeConfirmDialogExposed>({
   max-height: 116px;
   overflow-y: auto;
   padding: 2px 0;
+}
+
+.target-tag-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.precheck-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.precheck-pill.is-ahead {
+  background-color: var(--wb-success-soft);
+  color: var(--wb-success);
+}
+
+.precheck-pill.is-noop {
+  background-color: var(--wb-bg-subtle);
+  color: var(--wb-text-3);
+  font-weight: 500;
+}
+
+.precheck-pill.is-loading {
+  color: var(--wb-text-3);
+}
+
+.diff-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: currentColor;
+  opacity: 0.65;
+  cursor: pointer;
+  transition:
+    opacity var(--wb-transition),
+    background-color var(--wb-transition);
+}
+
+.diff-link-btn:hover,
+.diff-link-btn:focus-visible {
+  opacity: 1;
+  background-color: var(--wb-row-hover);
+  outline: none;
+}
+
+.summary-style-row {
+  padding-top: 6px;
+  border-top: 1px solid var(--wb-divider);
+  flex-wrap: wrap;
+}
+
+.precheck-noop-note {
+  padding: 7px 11px;
+  border-radius: var(--wb-radius-md);
+  border: 1px solid var(--wb-border);
+  background-color: var(--wb-bg-sunken);
+  color: var(--wb-text-2);
+  font-size: 12px;
 }
 
 .live-target-chip {

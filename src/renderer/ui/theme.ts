@@ -1,5 +1,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { GlobalThemeOverrides } from 'naive-ui'
+import { setNativeThemeMode } from '../ipc/bridge'
 
 export type ThemeMode = 'system' | 'dark' | 'light'
 
@@ -413,6 +414,13 @@ export function useTheme() {
   })
 
   watch(isDark, (dark) => applyDocumentTheme(dark), { immediate: true })
+  watch(
+    mode,
+    (m) => {
+      void setNativeThemeMode(m).catch(() => {})
+    },
+    { immediate: true },
+  )
 
   return {
     mode,

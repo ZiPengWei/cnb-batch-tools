@@ -20,6 +20,11 @@ const defaultRetry: RetryConfig = {
   statusForcelist: [429, 500, 502, 503, 504],
 };
 
+/** 分支提交时间内存缓存上限（按 repo + commit.sha LRU 淘汰） */
+const MAX_COMMIT_TIME_CACHE = 5000;
+/** 单次后台排序最多发起的未缓存提交时间查询数（防止巨型老仓库触发 429 风暴） */
+const DEFAULT_MAX_UNCACHED_COMMIT_LOOKUPS = 120;
+
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
@@ -127,6 +132,8 @@ export class CnbClient {
   private authExpiredFired = false;
   /** 凭证复核进行中标志（防止并发复核） */
   private authCheckPending = false;
+  /** 分支提交时间内存缓存：key = `${repo}\0${commitSha}` -> 毫秒时间戳（仅缓存有效时间 > 0） */
+  private commitTimeCache = new Map<string, number>();
 
   constructor(baseUrl = "https://api.cnb.cool", token: string | null = null) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
@@ -170,6 +177,11 @@ export class CnbClient {
   private hasAnyCredential(): boolean {
     const common = this.httpDefaultsCommon();
     return Boolean(common.Authorization || common.Cookie);
+  }
+
+  /** 供后台服务判断当前客户端是否已有可用 CNB 凭证 */
+  hasCredentials(): boolean {
+    return this.hasAnyCredential();
   }
 
   /** 401 后延迟复核凭证（去抖 + 避免与登录窗口内的探测互相干扰） */
@@ -464,40 +476,120 @@ export class CnbClient {
     return Number.isFinite(t) ? t : 0;
   }
 
+  private getCachedCommitTime(repo: string, sha: string): number | undefined {
+    if (!sha) return undefined;
+    const key = `${repo}\0${sha}`;
+    const cached = this.commitTimeCache.get(key);
+    if (cached === undefined) return undefined;
+    // 命中后移至末尾以维持 LRU 顺序
+    this.commitTimeCache.delete(key);
+    this.commitTimeCache.set(key, cached);
+    return cached;
+  }
+
+  private setCachedCommitTime(repo: string, sha: string, ts: number): void {
+    if (!sha || ts <= 0) return;
+    const key = `${repo}\0${sha}`;
+    if (this.commitTimeCache.has(key)) {
+      this.commitTimeCache.delete(key);
+    } else if (this.commitTimeCache.size >= MAX_COMMIT_TIME_CACHE) {
+      const oldest = this.commitTimeCache.keys().next().value;
+      if (oldest !== undefined) this.commitTimeCache.delete(oldest);
+    }
+    this.commitTimeCache.set(key, ts);
+  }
+
   /**
    * 获取全部分支，并按最新提交时间倒序排序（最近提交的分支在前）。
-   * 分支列表接口不含提交时间，需对每个分支请求一次提交列表（受控并发）；
-   * 单个分支的时间查询失败不阻塞整体，该分支按 0 时间排到末尾（组内保持原序）。
+   * - 支持传入快速路径已拉取的 `opts.branches`，避免重复分页请求 `/-/git/branches`；
+   * - 按 `(repo, commit.sha)` 缓存有效提交时间，并对同批次相同 `commit.sha` 合并查询；
+   * - 单次未缓存网络探测受 `opts.maxUncachedLookups`（默认 120）保护，避免巨型仓库触发限流；
+   * - 单个分支的时间查询失败不阻塞整体且不写缓存，该分支按 0 时间排到末尾（组内保持原序）。
    */
-  async getBranchesSortedByCommitTime(repo: string): Promise<CnbBranch[]> {
-    const branches = await this.getBranches(repo);
+  async getBranchesSortedByCommitTime(
+    repo: string,
+    opts?: {
+      branches?: CnbBranch[];
+      maxUncachedLookups?: number;
+    }
+  ): Promise<CnbBranch[]> {
+    const branches = opts?.branches ?? (await this.getBranches(repo));
     if (branches.length <= 1) return branches;
 
     const repoPath = encodeRepoPath(repo);
     const times = new Map<string, number>();
-    const CONCURRENCY = 6;
-    let cursor = 0;
+    const uncached: CnbBranch[] = [];
 
-    const worker = async () => {
-      for (;;) {
-        const index = cursor++;
-        if (index >= branches.length) return;
-        const name = branches[index].name!;
-        try {
-          const res = await requestWithRetry(() =>
-            this.http.get<any[]>(`/${repoPath}/-/git/commits`, {
-              params: { sha: name, page: 1, page_size: 1 },
-            })
-          );
-          times.set(name, this.parseCommitTime(res.data?.[0]));
-        } catch {
-          times.set(name, 0);
-        }
+    for (const b of branches) {
+      const name = b.name!;
+      const sha = String(b.commit?.sha || "").trim();
+      const cached = this.getCachedCommitTime(repo, sha);
+      if (cached !== undefined) {
+        times.set(name, cached);
+      } else {
+        uncached.push(b);
       }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, branches.length) }, worker)
-    );
+    }
+
+    if (uncached.length > 0) {
+      const CONCURRENCY = 6;
+      const maxLookups =
+        opts?.maxUncachedLookups ?? DEFAULT_MAX_UNCACHED_COMMIT_LOOKUPS;
+      const inFlightBySha = new Map<string, Promise<number>>();
+      let cursor = 0;
+      let networkCount = 0;
+
+      const worker = async () => {
+        for (;;) {
+          const index = cursor++;
+          if (index >= uncached.length) return;
+          const b = uncached[index];
+          const name = b.name!;
+          const sha = String(b.commit?.sha || "").trim();
+
+          if (sha) {
+            const cachedNow = this.getCachedCommitTime(repo, sha);
+            if (cachedNow !== undefined) {
+              times.set(name, cachedNow);
+              continue;
+            }
+            const inflight = inFlightBySha.get(sha);
+            if (inflight) {
+              times.set(name, await inflight);
+              continue;
+            }
+          }
+
+          if (networkCount >= maxLookups) {
+            times.set(name, 0);
+            continue;
+          }
+          networkCount += 1;
+
+          const fetchPromise = (async () => {
+            try {
+              const res = await requestWithRetry(() =>
+                this.http.get<any[]>(`/${repoPath}/-/git/commits`, {
+                  params: { sha: name, page: 1, page_size: 1 },
+                })
+              );
+              const ts = this.parseCommitTime(res.data?.[0]);
+              if (ts > 0 && sha) this.setCachedCommitTime(repo, sha, ts);
+              return ts;
+            } catch {
+              return 0;
+            }
+          })();
+
+          if (sha) inFlightBySha.set(sha, fetchPromise);
+          times.set(name, await fetchPromise);
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, uncached.length) }, worker)
+      );
+    }
 
     // 稳定排序：时间相同的分支保持接口原序
     return [...branches].sort((a, b) => {

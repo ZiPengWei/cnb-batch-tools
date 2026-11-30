@@ -3,7 +3,7 @@
  * 覆盖资产匹配、digest 解析、Windows 脚本生成、挂载点解析、下载（含 sha256 校验）、
  * Windows/macOS 安装流程（mock 子进程与平台标识）。
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import path from "path";
 import { Readable } from "stream";
@@ -102,11 +102,13 @@ describe("pickAssetForPlatform", () => {
 });
 
 describe("buildWinInstallScript", () => {
-  it("纯 ASCII、含 %~dp0 引用与 move/start/del", () => {
+  it("纯 ASCII、含 %~dp0 引用、重试循环与 move/start/del", () => {
     const s = buildWinInstallScript();
     expect([...s].every((c) => c.charCodeAt(0) < 128)).toBe(true);
     expect(s).toContain("%~dp0CNB-Tools-update.exe");
     expect(s).toContain('%~dp0"'.slice(0, 0) + "move /y \"%~dp0CNB-Tools-update.exe\" \"%~dp0CNB-Tools.exe\"");
+    expect(s).toContain(":WAIT_LOOP");
+    expect(s).toContain(":LAUNCH");
     expect(s).toContain('start "" "%~dp0CNB-Tools.exe"');
     expect(s).toContain('del "%~f0"');
     expect(s).toContain("\r\n");
@@ -533,3 +535,14 @@ describe("resolveMacInstallDir（静默搬家决策）", () => {
 // 注：installMac 的搬家安装全链路（真实 hdiutil 挂载 + 从 /Volumes/ 卷内运行 →
 // 搬装到标准位置）由 e2e/tmp-silent-migrate.cjs Node 直跑脚本覆盖——
 // 单测环境无法模拟 /Volumes/ 真实挂载点（parseMountPoint 硬性要求该前缀）。
+
+afterAll(() => {
+  try {
+    fs.rmSync(path.join(process.cwd(), "e2e", "tmp-installer"), {
+      recursive: true,
+      force: true,
+    });
+  } catch {
+    /* 清理失败忽略 */
+  }
+});

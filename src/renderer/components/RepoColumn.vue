@@ -11,19 +11,35 @@
         >1.</span>{{ ' ' }}<span class="wb-col-title">选择仓库</span>
         <span class="wb-col-count wb-mono">{{ items.length }}</span>
       </div>
-      <button
-        class="wb-col-action-btn"
-        :disabled="!canUseContent || loading"
-        type="button"
-        @click="emit('refresh')"
-      >
-        <AppIcon
-          :class="{ 'wb-spinning': loading }"
-          name="refresh"
-          :size="12"
-        />
-        <span>{{ loading ? '加载中...' : '刷新' }}</span>
-      </button>
+      <div class="col-header-actions">
+        <button
+          v-if="totalCount > 1"
+          class="wb-col-action-btn is-muted"
+          :disabled="!canUseContent || loading"
+          :title="sortMode === 'recent' ? '当前按最近活跃排序，点击切换为名称 A-Z' : '当前按名称 A-Z 排序，点击切换为最近活跃'"
+          type="button"
+          @click="emit('toggle-sort')"
+        >
+          <AppIcon
+            name="sliders"
+            :size="11"
+          />
+          <span>{{ sortMode === 'recent' ? '最近活跃' : '名称 A-Z' }}</span>
+        </button>
+        <button
+          class="wb-col-action-btn"
+          :disabled="!canUseContent || loading"
+          type="button"
+          @click="emit('refresh')"
+        >
+          <AppIcon
+            :class="{ 'wb-spinning': loading }"
+            name="refresh"
+            :size="12"
+          />
+          <span>{{ loading ? '加载中...' : '刷新' }}</span>
+        </button>
+      </div>
     </div>
 
     <div class="wb-col-search">
@@ -32,7 +48,8 @@
         :disabled="!canUseContent"
         :model-value="filter"
         placeholder="过滤仓库..."
-        shortcut="⌘F"
+        :shortcut="shortcut"
+        @navigate="emit('keydown', $event)"
         @update:model-value="emit('update:filter', $event)"
       />
       <div
@@ -104,7 +121,7 @@
                   :class="{ 'is-pinned': row.pinned }"
                   :data-pinned="row.pinned ? 'true' : 'false'"
                   role="button"
-                  tabindex="0"
+                  tabindex="-1"
                   :title="row.pinned ? '取消置顶' : '置顶'"
                   @click.stop="emit('toggle-pin', row.id)"
                   @keydown.enter.stop.prevent="emit('toggle-pin', row.id)"
@@ -119,7 +136,7 @@
                   :aria-label="`在浏览器打开仓库 ${row.display}`"
                   class="row-icon-btn web-btn"
                   role="button"
-                  tabindex="0"
+                  tabindex="-1"
                   title="在浏览器打开仓库"
                   @click.stop="emit('open-web', { id: row.id })"
                   @keydown.enter.stop.prevent="emit('open-web', { id: row.id })"
@@ -214,9 +231,13 @@ const props = withDefaults(
     pinError: string
     kbdActiveKey: string
     stepState?: 'pending' | 'active' | 'done'
+    sortMode?: 'recent' | 'name'
+    shortcut?: string
   }>(),
   {
     stepState: 'active',
+    sortMode: 'recent',
+    shortcut: '⌘1',
   },
 )
 
@@ -225,6 +246,7 @@ const emit = defineEmits<{
   (e: 'refresh'): void
   (e: 'select', item: { id: string; display: string }, event: MouseEvent): void
   (e: 'toggle-pin', id: string): void
+  (e: 'toggle-sort'): void
   (e: 'open-web', item: { id: string }): void
   (e: 'keydown', event: KeyboardEvent): void
 }>()
@@ -267,6 +289,13 @@ defineExpose<RepoColumnExposed>({ focusFilter })
 </script>
 
 <style scoped>
+.col-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
 .col-error-bar {
   font-size: 12px;
   padding: 4px 8px;

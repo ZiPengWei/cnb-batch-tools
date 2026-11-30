@@ -98,13 +98,21 @@ export function pickAssetForPlatform(
   };
 }
 
-/** 生成 Windows 替换启动脚本内容（纯 ASCII：%~dp0 引用脚本所在目录，避免编码问题） */
+/** 生成 Windows 替换启动脚本内容（纯 ASCII：%~dp0 引用脚本所在目录，带最多 10 次重试防句柄占用） */
 export function buildWinInstallScript(): string {
   return [
     "@echo off",
-    "rem Wait for the app process to exit, then replace and restart.",
-    "timeout /t 2 /nobreak >nul",
-    `move /y "%~dp0${WIN_TEMP_NAME}" "%~dp0${WIN_ASSET_NAME}"`,
+    "setlocal",
+    "rem Wait for the app process to exit, then retry replace up to 10 times.",
+    "set /a RETRIES=0",
+    ":WAIT_LOOP",
+    "timeout /t 1 /nobreak >nul",
+    `move /y "%~dp0${WIN_TEMP_NAME}" "%~dp0${WIN_ASSET_NAME}" >nul 2>&1`,
+    `if not exist "%~dp0${WIN_TEMP_NAME}" goto LAUNCH`,
+    "set /a RETRIES+=1",
+    "if %RETRIES% LSS 10 goto WAIT_LOOP",
+    "exit /b 1",
+    ":LAUNCH",
     `start "" "%~dp0${WIN_ASSET_NAME}"`,
     'del "%~f0"',
     "",

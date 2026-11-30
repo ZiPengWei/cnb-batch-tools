@@ -390,7 +390,6 @@ body {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  scroll-behavior: smooth;
   outline: none;
   /* 上下边缘 12px 柔化渐隐，消除最后一行被底栏生硬裁切 */
   -webkit-mask-image: linear-gradient(

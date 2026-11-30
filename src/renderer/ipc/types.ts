@@ -1,4 +1,4 @@
-import type { MergePair, MergeResult } from "../../main/services/mergeTypes";
+import type { MergePair, MergeResult, MergeStyle } from "../../main/services/mergeTypes";
 
 export type AuthState = {
   baseUrl: string;
@@ -35,6 +35,7 @@ export type BatchMergeRequest = {
   repo: string;
   pairs: MergePair[];
   runId?: string;
+  mergeStyle?: MergeStyle;
 };
 
 export type BatchMergeResponse = MergeResult;

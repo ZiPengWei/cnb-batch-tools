@@ -4,6 +4,12 @@ import type {
   BatchMergeRequest,
   BatchMergeResponse,
 } from "./types";
+import type {
+  AutoMergeEventPayload,
+  GitWatchRule,
+  GitWatchRuleInput,
+  InspectLocalGitResult,
+} from "../../shared/cnb/types";
 
 type IpcInvoke = (channel: string, ...args: any[]) => Promise<any>;
 
@@ -80,6 +86,24 @@ export function onBranchesSorted(
   };
 }
 
+export async function compareBranchesBatch(payload: {
+  repo: string;
+  source: string;
+  targets: string[];
+}): Promise<Record<string, { totalCommits: number } | null>> {
+  return invoke()("cnb:compare-branches", payload) as Promise<
+    Record<string, { totalCommits: number } | null>
+  >;
+}
+
+export async function cancelBatchMerge(payload?: {
+  runId?: string;
+}): Promise<{ ok: boolean }> {
+  return invoke()("cnb:cancel-batch-merge", payload) as Promise<{
+    ok: boolean;
+  }>;
+}
+
 export async function batchMerge(
   payload: BatchMergeRequest
 ): Promise<BatchMergeResponse> {
@@ -121,6 +145,16 @@ export async function setMergeRunning(running: boolean): Promise<{ ok: boolean }
   return invoke()("app:set-merge-running", running);
 }
 
+/** 同步应用主题模式到 Electron 主进程（驱动原生标题栏/系统弹窗与窗口底色） */
+export async function setNativeThemeMode(
+  mode: "system" | "dark" | "light"
+): Promise<{ ok: boolean; dark?: boolean }> {
+  return invoke()("app:set-theme-mode", mode) as Promise<{
+    ok: boolean;
+    dark?: boolean;
+  }>;
+}
+
 /** 当前平台标识（Electron preload 注入；非 Electron 环境返回空字符串） */
 export function getPlatform(): string {
   return (window.ipcRenderer?.platform as string) || "";
@@ -149,6 +183,7 @@ export interface UpdateStatus {
   latest: string;
   hasUpdate: boolean;
   releaseUrl: string;
+  releaseNotes?: string;
   error: string;
 }
 
@@ -239,5 +274,101 @@ export function onAuthExpired(callback: (info: AuthExpiredInfo) => void) {
   ipc.on("cnb:auth-expired", handler);
   return () => {
     ipc.off("cnb:auth-expired", handler);
+  };
+}
+
+// ---------- 本地 Git Push 监听与自动合并 ----------
+
+/** 打开系统目录选择对话框，返回所选目录路径 */
+export async function pickDirectory(): Promise<{ canceled: boolean; path: string }> {
+  return invoke()("app:pick-directory") as Promise<{
+    canceled: boolean;
+    path: string;
+  }>;
+}
+
+/** 识别本地目录是否为 Git 仓库并提取 CNB 仓库路径、remote 与当前分支 */
+export async function inspectLocalGitDir(payload: {
+  localPath: string;
+}): Promise<InspectLocalGitResult> {
+  return invoke()("cnb:watch-inspect-dir", payload) as Promise<InspectLocalGitResult>;
+}
+
+/** 获取全部本地 Push 监听规则 */
+export async function listWatchRules(): Promise<GitWatchRule[]> {
+  return invoke()("cnb:watch-list-rules") as Promise<GitWatchRule[]>;
+}
+
+/** 新增或更新单条监听规则 */
+export async function saveWatchRule(
+  payload: GitWatchRuleInput
+): Promise<
+  | { ok: true; rule: GitWatchRule; rules: GitWatchRule[] }
+  | { ok: false; error: string }
+> {
+  return invoke()("cnb:watch-save-rule", payload) as Promise<
+    | { ok: true; rule: GitWatchRule; rules: GitWatchRule[] }
+    | { ok: false; error: string }
+  >;
+}
+
+/** 删除监听规则 */
+export async function deleteWatchRule(payload: {
+  id: string;
+}): Promise<{ ok: boolean; rules: GitWatchRule[] }> {
+  return invoke()("cnb:watch-delete-rule", payload) as Promise<{
+    ok: boolean;
+    rules: GitWatchRule[];
+  }>;
+}
+
+/** 按分组批量启用/暂停或同步目标分支 */
+export async function updateWatchGroup(payload: {
+  group: string;
+  enabled?: boolean;
+  targets?: string[];
+}): Promise<{ ok: boolean; rules: GitWatchRule[] }> {
+  return invoke()("cnb:watch-update-group", payload) as Promise<{
+    ok: boolean;
+    rules: GitWatchRule[];
+  }>;
+}
+
+/** 订阅主进程推送的最新监听规则列表 */
+export function onWatchRulesUpdated(callback: (rules: GitWatchRule[]) => void) {
+  const ipc = window.ipcRenderer;
+  if (!ipc?.on || !ipc?.off) return () => {};
+  const handler = (_event: any, payload: GitWatchRule[]) => callback(payload);
+  ipc.on("cnb:watch-rules-updated", handler);
+  return () => {
+    ipc.off("cnb:watch-rules-updated", handler);
+  };
+}
+
+/** 订阅后台自动合并的开始/完成事件 */
+export function onAutoMergeEvent(
+  callback: (event: AutoMergeEventPayload) => void
+) {
+  const ipc = window.ipcRenderer;
+  if (!ipc?.on || !ipc?.off) return () => {};
+  const handler = (_event: any, payload: AutoMergeEventPayload) =>
+    callback(payload);
+  ipc.on("cnb:watch-auto-merge-event", handler);
+  return () => {
+    ipc.off("cnb:watch-auto-merge-event", handler);
+  };
+}
+
+/** 订阅用户点击后台自动合并系统通知后要求打开的结果详情事件 */
+export function onWatchOpenResult(
+  callback: (event: AutoMergeEventPayload) => void
+) {
+  const ipc = window.ipcRenderer;
+  if (!ipc?.on || !ipc?.off) return () => {};
+  const handler = (_event: any, payload: AutoMergeEventPayload) =>
+    callback(payload);
+  ipc.on("cnb:watch-open-result", handler);
+  return () => {
+    ipc.off("cnb:watch-open-result", handler);
   };
 }

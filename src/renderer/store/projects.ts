@@ -1,6 +1,7 @@
 import { acceptHMRUpdate, defineStore } from "pinia";
 import { listBranches, listProjects, setRepoPinned } from "../ipc/bridge";
 import type { ListProjectsItem } from "../ipc/types";
+import { scoreRepoMatch } from "../utils/branchMatch";
 
 const isE2E =
   (import.meta as any).env?.VITE_E2E === "1" ||
@@ -13,6 +14,26 @@ const LOCAL_PINS_KEY = "cnb-local-pinned-repos";
 const UNPINNED_SERVER_PINS_KEY = "cnb-unpinned-server-pins";
 /** 上次会话的仓库选择与源分支（重开窗口/重启后自动恢复） */
 const LAST_PROJECT_KEY = "cnb-last-project";
+/** 仓库列表排序模式持久化 key（recent=最近活跃 / name=名称 A-Z） */
+const REPO_SORT_MODE_KEY = "cnb-repo-sort-mode";
+
+export type RepoSortMode = "recent" | "name";
+
+function readRepoSortMode(): RepoSortMode {
+  try {
+    const v = localStorage.getItem(REPO_SORT_MODE_KEY);
+    if (v === "recent" || v === "name") return v;
+  } catch {
+    /* ignore */
+  }
+  return "recent";
+}
+
+function compareByName(a: ListProjectsItem, b: ListProjectsItem): number {
+  const sa = a.search || a.display.toLowerCase();
+  const sb = b.search || b.display.toLowerCase();
+  return sa.localeCompare(sb);
+}
 
 export interface LastProject {
   repo: string;
@@ -72,6 +93,9 @@ function readLocalPins(): string[] {
   return readPinnedRepos();
 }
 
+/** 分支加载请求序号（防止快速切换仓库时旧仓库慢请求覆盖新仓库分支） */
+let branchLoadSeq = 0;
+
 export const useProjectsStore = defineStore("projects", {
   state: () => ({
     items: [] as ListProjectsItem[],
@@ -79,6 +103,9 @@ export const useProjectsStore = defineStore("projects", {
     error: "",
 
     filter: "",
+
+    /** 仓库列表排序模式：recent=最近活跃（服务端原序） / name=名称字母序 */
+    sortMode: readRepoSortMode() as RepoSortMode,
 
     /** 置顶仓库 id 列表（含服务端同步 + 应用内手动置顶，持久化 key: cnb-pinned-repos） */
     pinnedRepos: readPinnedRepos(),
@@ -112,15 +139,22 @@ export const useProjectsStore = defineStore("projects", {
   }),
   getters: {
     filteredItems(state) {
-      const q = (state.filter || "").trim().toLowerCase();
-      if (!q) return state.items;
-      return state.items.filter((p) => {
-        const s = p.search || p.display.toLowerCase();
-        if (s.includes(q)) return true;
-        return isSubsequence(q, s);
-      });
+      const q = (state.filter || "").trim();
+      const base =
+        state.sortMode === "name"
+          ? state.items.slice().sort(compareByName)
+          : state.items;
+      if (!q) return base;
+      const scored: Array<{ item: ListProjectsItem; score: number; idx: number }> = [];
+      for (let idx = 0; idx < base.length; idx++) {
+        const item = base[idx];
+        const score = scoreRepoMatch(q, item.display, item.search);
+        if (score > 0) scored.push({ item, score, idx });
+      }
+      scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+      return scored.map((entry) => entry.item);
     },
-    /** 置顶仓库排在最前，各组内保持原有顺序 */
+    /** 置顶仓库排在最前，各组内保持 filteredItems 顺序 */
     sortedItems(state) {
       const pinned = state.pinnedRepos;
       const list: ListProjectsItem[] = this.filteredItems;
@@ -131,6 +165,7 @@ export const useProjectsStore = defineStore("projects", {
   },
   actions: {
     reset() {
+      branchLoadSeq += 1;
       this.items = [];
       this.loading = false;
       this.error = "";
@@ -147,6 +182,18 @@ export const useProjectsStore = defineStore("projects", {
     },
     setFilter(text: string) {
       this.filter = text;
+    },
+    setSortMode(mode: RepoSortMode) {
+      if (mode !== "recent" && mode !== "name") return;
+      this.sortMode = mode;
+      try {
+        localStorage.setItem(REPO_SORT_MODE_KEY, mode);
+      } catch {
+        /* ignore */
+      }
+    },
+    toggleSortMode() {
+      this.setSortMode(this.sortMode === "recent" ? "name" : "recent");
     },
     /**
      * 切换仓库置顶状态：先本地乐观更新 UI，再写回 CNB 网页 dashboard
@@ -286,6 +333,19 @@ export const useProjectsStore = defineStore("projects", {
         );
         this.localPins = this.localPins.filter((id) => ids.has(id));
         this.persistPins();
+        // 切换账号或权限变化后，原选中的仓库若已不在新列表内则清理旧现场
+        if (this.selectedRepo && !ids.has(this.selectedRepo)) {
+          branchLoadSeq += 1;
+          this.selectedRepo = "";
+          this.selectedProjectName = "";
+          this.selectedSourceBranch = "";
+          this.sourceBranches = [];
+          this.targetBranches = [];
+          this.sourceBranchesLoading = false;
+          this.targetBranchesLoading = false;
+          this.sourceBranchesError = "";
+          this.targetBranchesError = "";
+        }
         // 自动恢复上次会话的仓库选择（重开窗口/重启后回到上次工作现场；
         // 仓库已不在列表中——被删除/无权限——则不恢复）。目标分支与源分支
         // 的记忆由 selectProject → loadAllBranches → merge.setTargets 链路接力恢复。
@@ -307,6 +367,7 @@ export const useProjectsStore = defineStore("projects", {
       }
     },
     async selectProject(p: { id: string; display: string }) {
+      branchLoadSeq += 1;
       this.selectedRepo = p.id;
       this.selectedProjectName = p.display;
       this.selectedSourceBranch = "";
@@ -348,6 +409,9 @@ export const useProjectsStore = defineStore("projects", {
     },
     async loadAllBranches() {
       if (!this.selectedRepo) return;
+      const repo = this.selectedRepo;
+      const seq = ++branchLoadSeq;
+      const isCurrent = () => seq === branchLoadSeq && this.selectedRepo === repo;
       this.sourceBranchesLoading = true;
       this.sourceBranchesError = "";
       this.targetBranchesLoading = true;
@@ -356,6 +420,7 @@ export const useProjectsStore = defineStore("projects", {
       this.targetBranches = [];
       try {
         if (isE2E) {
+          if (!isCurrent()) return;
           const core = ["dev", "test", "gray", "main"];
           const extra = Array.from({ length: 900 }, (_, i) => `release/${i}`);
           const list = [...core, ...extra];
@@ -364,7 +429,8 @@ export const useProjectsStore = defineStore("projects", {
           if (!this.selectedSourceBranch) this.selectedSourceBranch = list[0] || "";
           return;
         }
-        const res = await listBranches({ repo: this.selectedRepo });
+        const res = await listBranches({ repo });
+        if (!isCurrent()) return;
         // 结构化错误（主进程已做会话/可达性诊断的友好提示），直接展示
         if (res?.error) {
           const friendly = `分支刷新失败：${res.error}`;
@@ -380,7 +446,7 @@ export const useProjectsStore = defineStore("projects", {
           const last = readLastProject();
           if (
             last &&
-            last.repo === this.selectedRepo &&
+            last.repo === repo &&
             last.sourceBranch &&
             list.includes(last.sourceBranch)
           ) {
@@ -388,13 +454,16 @@ export const useProjectsStore = defineStore("projects", {
           }
         }
       } catch (e) {
+        if (!isCurrent()) return;
         const msg = String(e);
         const friendly = msg ? `分支刷新失败：${msg}` : "分支刷新失败";
         this.sourceBranchesError = friendly;
         this.targetBranchesError = friendly;
       } finally {
-        this.sourceBranchesLoading = false;
-        this.targetBranchesLoading = false;
+        if (isCurrent()) {
+          this.sourceBranchesLoading = false;
+          this.targetBranchesLoading = false;
+        }
       }
     },
     /**
@@ -418,15 +487,6 @@ export const useProjectsStore = defineStore("projects", {
     },
   },
 });
-
-function isSubsequence(needle: string, haystack: string) {
-  if (!needle) return true;
-  let j = 0;
-  for (let i = 0; i < haystack.length && j < needle.length; i++) {
-    if (haystack[i] === needle[j]) j++;
-  }
-  return j === needle.length;
-}
 
 // 开发模式下支持 store 热更新（否则 HMR 后仍复用旧 store 实例）
 if (import.meta.hot) {

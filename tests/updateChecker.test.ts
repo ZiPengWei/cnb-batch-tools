@@ -10,6 +10,7 @@ import {
   RELEASES_PAGE_URL,
   fetchLatestRelease,
   isNewerVersion,
+  isSafeExternalUrl,
   normalizeVersion,
 } from "../src/main/services/updateChecker";
 
@@ -111,5 +112,17 @@ describe("fetchLatestRelease", () => {
     expect(RELEASES_PAGE_URL).toBe(
       "https://github.com/ZiPengWei/cnb-batch-tools/releases/latest"
     );
+  });
+});
+
+describe("isSafeExternalUrl", () => {
+  it("仅放行 http 与 https 协议，拦截危险或非法链接", () => {
+    expect(isSafeExternalUrl("https://cnb.cool/org/repo")).toBe(true);
+    expect(isSafeExternalUrl("http://localhost:8080/test")).toBe(true);
+    expect(isSafeExternalUrl("file:///etc/passwd")).toBe(false);
+    expect(isSafeExternalUrl(["javascript", "alert(1)"].join(":"))).toBe(false);
+    expect(isSafeExternalUrl("cnb://open/x")).toBe(false);
+    expect(isSafeExternalUrl("")).toBe(false);
+    expect(isSafeExternalUrl("not-a-url")).toBe(false);
   });
 });

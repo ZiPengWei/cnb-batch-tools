@@ -6,6 +6,23 @@ type ListenerEntry = { wrapped: AnyListener; count: number };
 
 const listenerMap = new Map<string, Map<AnyListener, ListenerEntry>>();
 
+/** IPC 通道白名单：仅放行本应用定义的前缀与外部链接通道 */
+export function isAllowedIpcChannel(channel: string): boolean {
+  return (
+    channel === "shell:open-external" ||
+    channel.startsWith("cnb:") ||
+    channel.startsWith("app:")
+  );
+}
+
+function assertAllowedChannel(channel: unknown): string {
+  const ch = String(channel || "");
+  if (!isAllowedIpcChannel(ch)) {
+    throw new Error(`Blocked IPC channel: ${ch}`);
+  }
+  return ch;
+}
+
 function getChannelMap(channel: string) {
   let m = listenerMap.get(channel);
   if (!m) {
@@ -20,7 +37,7 @@ contextBridge.exposeInMainWorld("ipcRenderer", {
   platform: process.platform,
   on(...args: Parameters<typeof ipcRenderer.on>) {
     const [channel, listener] = args;
-    const ch = String(channel);
+    const ch = assertAllowedChannel(channel);
     const map = getChannelMap(ch);
     const origin = listener as any as AnyListener;
     const existing = map.get(origin);
@@ -35,7 +52,7 @@ contextBridge.exposeInMainWorld("ipcRenderer", {
   },
   off(...args: Parameters<typeof ipcRenderer.off>) {
     const [channel, listener] = args as any;
-    const ch = String(channel);
+    const ch = assertAllowedChannel(channel);
     if (!listener) return ipcRenderer.off(ch, listener as any);
     const map = getChannelMap(ch);
     const entry = map.get(listener as AnyListener);
@@ -49,17 +66,19 @@ contextBridge.exposeInMainWorld("ipcRenderer", {
     return ipcRenderer.off(ch, listener as any);
   },
   removeAllListeners(channel: string) {
-    const ch = String(channel);
+    const ch = assertAllowedChannel(channel);
     listenerMap.delete(ch);
     return (ipcRenderer as any).removeAllListeners?.(ch);
   },
   send(...args: Parameters<typeof ipcRenderer.send>) {
     const [channel, ...omit] = args;
-    return ipcRenderer.send(channel, ...omit);
+    const ch = assertAllowedChannel(channel);
+    return ipcRenderer.send(ch, ...omit);
   },
   invoke(...args: Parameters<typeof ipcRenderer.invoke>) {
     const [channel, ...omit] = args;
-    return ipcRenderer.invoke(channel, ...omit);
+    const ch = assertAllowedChannel(channel);
+    return ipcRenderer.invoke(ch, ...omit);
   },
 
   // You can expose other APTs you need here.

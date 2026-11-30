@@ -1,6 +1,15 @@
 import { acceptHMRUpdate, defineStore } from "pinia";
-import { batchMerge, notify, onBatchMergeLog, setMergeRunning } from "../ipc/bridge";
+import type { MergeStyle } from "../../main/services/mergeTypes";
+import {
+  batchMerge,
+  cancelBatchMerge,
+  notify,
+  onBatchMergeLog,
+  setMergeRunning,
+} from "../ipc/bridge";
 import { useProjectsStore } from "./projects";
+
+export type { MergeStyle };
 
 const isE2E =
   (import.meta as any).env?.VITE_E2E === "1" ||
@@ -9,6 +18,51 @@ const isE2E =
 /** 按仓库记忆目标分支选择的持久化 key（LRU 上限内保留最近使用的仓库） */
 const REPO_TARGETS_KEY = "cnb-repo-targets";
 const REPO_TARGETS_CAP = 100;
+/** 合并方式偏好持久化 key（merge / squash / rebase） */
+const MERGE_STYLE_KEY = "cnb-merge-style";
+/** 自定义核心环境分支持久化 key */
+const CORE_BRANCHES_KEY = "cnb-core-branches";
+export const DEFAULT_CORE_BRANCHES = ["dev", "test", "gray"] as const;
+
+function sanitizeCoreBranches(list: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    const clean = String(raw || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+function readCoreBranches(): string[] {
+  try {
+    const raw = localStorage.getItem(CORE_BRANCHES_KEY);
+    if (raw === null) return [...DEFAULT_CORE_BRANCHES];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return sanitizeCoreBranches(
+        parsed.filter((x): x is string => typeof x === "string"),
+      );
+    }
+  } catch {
+    /* ignore */
+  }
+  return [...DEFAULT_CORE_BRANCHES];
+}
+
+function readMergeStyle(): MergeStyle {
+  try {
+    const v = localStorage.getItem(MERGE_STYLE_KEY);
+    if (v === "merge" || v === "squash" || v === "rebase") return v;
+  } catch {
+    /* ignore */
+  }
+  return "merge";
+}
 
 /** 合并历史记录（本地持久化，最近在前） */
 export type MergeHistoryEntry = {
@@ -23,6 +77,8 @@ export type MergeHistoryEntry = {
   failures: number;
   noop: number;
   message?: string;
+  /** true 表示由本地 Git Push 监听自动触发 */
+  auto?: boolean;
 };
 
 const MERGE_HISTORY_KEY = "cnb-merge-history";
@@ -99,6 +155,7 @@ export type MergeRunSummary = {
     target: string;
     reason?: string;
     prNumber?: string;
+    reused?: boolean;
   }>;
   noop: Array<{ source: string; target: string; reason?: string }>;
   failures: Array<{
@@ -106,8 +163,11 @@ export type MergeRunSummary = {
     target: string;
     reason?: string;
     prNumber?: string;
+    reused?: boolean;
   }>;
   message?: string;
+  /** true 表示本次批量合并被用户中途手动停止 */
+  cancelled?: boolean;
 };
 
 export type MergeLogLine = {
@@ -117,11 +177,11 @@ export type MergeLogLine = {
 };
 
 function normalizeLogText(text: string) {
-  return String(text ?? "")
+  const normalized = String(text ?? "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/^\n+|\n+$/g, "");
+  return normalized.trim() ? normalized : "";
 }
 
 const MAX_RAW_LOG_LINES = 20000;
@@ -135,7 +195,12 @@ export const useMergeStore = defineStore("merge", {
     lastTargetsRepo: "",
     logLines: [] as MergeLogLine[],
     running: false,
+    cancelling: false,
     activeRunId: "",
+    /** 合并方式偏好（merge / squash / rebase），本地持久化 */
+    mergeStyle: readMergeStyle() as MergeStyle,
+    /** 自定义核心环境分支（置顶展示并支持一键勾选），本地持久化 */
+    coreBranches: readCoreBranches() as string[],
     /** 合并历史（本地持久化，最近在前） */
     history: readMergeHistory(),
   }),
@@ -187,10 +252,72 @@ export const useMergeStore = defineStore("merge", {
       ];
       this.persistCurrentTargets();
     },
+    /** 差集式移除目标分支选择（再次点击核心环境/全选当前反选） */
+    removeSelectedTargets(list: string[]) {
+      const removeSet = new Set(list);
+      this.selectedTargets = this.selectedTargets.filter(
+        (t) => !removeSet.has(t),
+      );
+      this.persistCurrentTargets();
+    },
+    /** 自定义并持久化核心环境分支列表 */
+    setCoreBranches(list: string[]) {
+      this.coreBranches = sanitizeCoreBranches(list);
+      try {
+        localStorage.setItem(
+          CORE_BRANCHES_KEY,
+          JSON.stringify(this.coreBranches),
+        );
+      } catch {
+        /* ignore */
+      }
+    },
+    /** 恢复默认核心环境分支（dev / test / gray） */
+    resetCoreBranches() {
+      this.setCoreBranches([...DEFAULT_CORE_BRANCHES]);
+    },
+    /** 清空全部合并历史记录 */
+    clearHistory() {
+      this.history = [];
+      try {
+        localStorage.removeItem(MERGE_HISTORY_KEY);
+      } catch {
+        /* ignore */
+      }
+    },
     /** 清空目标分支选择 */
     clearTargets() {
       this.selectedTargets = [];
       this.persistCurrentTargets();
+    },
+    /** 设置并持久化合并方式（merge / squash / rebase） */
+    setMergeStyle(style: MergeStyle) {
+      if (style !== "merge" && style !== "squash" && style !== "rebase") return;
+      this.mergeStyle = style;
+      try {
+        localStorage.setItem(MERGE_STYLE_KEY, style);
+      } catch {
+        /* ignore */
+      }
+    },
+    /** 安全停止后续未开始的目标分支（不中断正在执行的单次 merge 调用） */
+    async cancel() {
+      if (!this.running || this.cancelling) return;
+      this.cancelling = true;
+      this.log("正在安全停止后续分支（等待当前分支收尾）...");
+      if (isE2E) return;
+      try {
+        await cancelBatchMerge({ runId: this.activeRunId });
+      } catch {
+        /* 取消请求异常不阻塞界面 */
+      }
+    },
+    /** 清空当前会话内存选择态（不写 localStorage，保留各仓库的目标分支记忆） */
+    reset() {
+      this.targetFilter = "";
+      this.targets = [];
+      this.selectedTargets = [];
+      this.lastTargetsRepo = "";
     },
     toggleTarget(name: string) {
       if (this.selectedTargets.includes(name)) {
@@ -291,6 +418,7 @@ export const useMergeStore = defineStore("merge", {
         return null;
       const totalOps = sourceBranches.length * this.selectedTargets.length;
       this.running = true;
+      this.cancelling = false;
       this.logLines = [];
       const runId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
       this.activeRunId = runId;
@@ -299,9 +427,16 @@ export const useMergeStore = defineStore("merge", {
       if (isE2E) {
         try {
           const steps = Math.min(200, Math.max(30, totalOps * 2));
+          let cancelled = false;
           await new Promise<void>((resolve) => {
             let i = 0;
             const timer = window.setInterval(() => {
+              if (this.cancelling) {
+                cancelled = true;
+                window.clearInterval(timer);
+                resolve();
+                return;
+              }
               i += 1;
               this.log(`E2E step ${i}/${steps}`);
               if (i >= steps) {
@@ -310,6 +445,21 @@ export const useMergeStore = defineStore("merge", {
               }
             }, 20);
           });
+          if (cancelled) {
+            this.log("已手动停止后续未执行分支");
+            return {
+              ok: true,
+              merged: [],
+              conflicts: [],
+              noop: this.selectedTargets.map((t) => ({
+                source: sourceBranches[0] || "",
+                target: t,
+                reason: "用户手动停止，未执行",
+              })),
+              failures: [],
+              cancelled: true,
+            };
+          }
           this.log(`全部已合并，成功 PR 数量：${totalOps}`);
           return {
             ok: true,
@@ -323,6 +473,7 @@ export const useMergeStore = defineStore("merge", {
           };
         } finally {
           this.running = false;
+          this.cancelling = false;
           this.activeRunId = "";
         }
       }
@@ -336,6 +487,7 @@ export const useMergeStore = defineStore("merge", {
           }))
         ),
         runId,
+        mergeStyle: this.mergeStyle,
       };
 
       void this.syncMergeRunning(true);
@@ -353,7 +505,11 @@ export const useMergeStore = defineStore("merge", {
           conflicts: res.conflicts || [],
           noop: res.noop || [],
           failures: res.failures || [],
+          ...(res.cancelled ? { cancelled: true } : {}),
         };
+        if (summary.cancelled) {
+          this.log("已手动停止后续未执行分支");
+        }
         if (summary.ok) {
           if (summary.merged.length === 0 && summary.noop.length > 0) {
             this.log(`本次无变更，已跳过：${summary.noop.length} 项`);
@@ -408,6 +564,7 @@ export const useMergeStore = defineStore("merge", {
       } finally {
         stopListen?.();
         this.running = false;
+        this.cancelling = false;
         this.activeRunId = "";
         void this.syncMergeRunning(false);
       }

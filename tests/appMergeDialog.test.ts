@@ -13,6 +13,8 @@ const authStoreMock = {
   userName: "u",
   error: "",
   expiredMessage: "",
+  expiredMode: "cookie" as "cookie" | "token",
+  reconfigTokenRequested: 0,
   loadLocal: vi.fn(),
   connect: vi.fn(),
   loginViaWeb: vi.fn(),
@@ -28,6 +30,7 @@ const projectsStoreMock = reactive({
   loading: false,
   error: "",
   filter: "",
+  sortMode: "recent" as "recent" | "name",
   pinnedRepos: [],
   pinError: "",
   pinningId: "",
@@ -47,6 +50,8 @@ const projectsStoreMock = reactive({
     projectsStoreMock.selectedSourceBranch = name;
   }),
   setFilter: vi.fn(),
+  setSortMode: vi.fn(),
+  toggleSortMode: vi.fn(),
   togglePin: vi.fn(),
   get filteredItems() {
     return this.items;
@@ -64,14 +69,25 @@ const mergeStoreMock = reactive({
   history: [] as any[],
   logLines: [] as Array<{ text: string; error?: boolean }>,
   running: false,
+  cancelling: false,
   activeRunId: "",
+  mergeStyle: "merge" as "merge" | "squash" | "rebase",
+  coreBranches: ["dev", "test", "gray"] as string[],
   setTargets: vi.fn(),
+  setMergeStyle: vi.fn(),
+  setCoreBranches: vi.fn(),
+  resetCoreBranches: vi.fn(),
+  removeSelectedTargets: vi.fn(),
+  clearHistory: vi.fn(),
+  cancel: vi.fn(),
   toggleTarget: vi.fn(),
   setSelectedTargets: vi.fn(),
   addSelectedTargets: vi.fn(),
   clearTargets: vi.fn(),
+  reset: vi.fn(),
   persistCurrentTargets: vi.fn(),
   notifyFinished: vi.fn(),
+  recordRun: vi.fn(),
   log: vi.fn(function (this: any, text: string, error = false) {
     mergeStoreMock.logLines.push({ text: String(text ?? ""), error });
   }),
@@ -97,10 +113,38 @@ vi.mock("../src/renderer/store/merge", () => {
   };
 });
 
+const watchStoreMock = reactive({
+  rules: [] as any[],
+  loading: false,
+  runningRuleIds: [] as string[],
+  hasUnreadFailure: false,
+  recentEvents: [] as any[],
+  enabledCount: 0,
+  runningCount: 0,
+  existingGroups: [] as string[],
+  groupedRules: [] as any[],
+  latestEventForRule: () => null,
+  loadRules: vi.fn(async () => {}),
+  applyRules: vi.fn(),
+  saveRule: vi.fn(async () => ({ ok: true })),
+  removeRule: vi.fn(async () => true),
+  toggleRule: vi.fn(async () => {}),
+  toggleGroup: vi.fn(async () => {}),
+  applyGroupTargets: vi.fn(async () => {}),
+  clearUnreadFailure: vi.fn(),
+  handleAutoMergeEvent: vi.fn(),
+}) as any;
+
+vi.mock("../src/renderer/store/watch", () => {
+  return { useWatchStore: () => watchStoreMock };
+});
+
 vi.mock("../src/renderer/ipc/bridge", () => {
   return {
     onBatchMergeLog: vi.fn(() => () => {}),
     batchMerge: vi.fn(),
+    cancelBatchMerge: vi.fn(async () => ({ ok: true })),
+    compareBranchesBatch: vi.fn(async () => ({})),
     setAuth: vi.fn(),
     clearAuth: vi.fn(),
     setRepoPinned: vi.fn(),
@@ -114,6 +158,7 @@ vi.mock("../src/renderer/ipc/bridge", () => {
     getPlatform: vi.fn(() => ""),
     getCloseAction: vi.fn(async () => "ask"),
     setCloseAction: vi.fn(async (action: string) => action),
+    setNativeThemeMode: vi.fn(async () => ({ ok: true })),
     getAppVersion: vi.fn(async () => "1.0.0"),
     getUpdateStatus: vi.fn(async () => null),
     getUpdateDownload: vi.fn(async () => null),
@@ -126,6 +171,15 @@ vi.mock("../src/renderer/ipc/bridge", () => {
     checkForUpdate: vi.fn(),
     onUpdateStatus: vi.fn(() => () => {}),
     onAuthExpired: vi.fn(() => () => {}),
+    pickDirectory: vi.fn(async () => ({ canceled: true, path: "" })),
+    inspectLocalGitDir: vi.fn(async () => ({ ok: false, localPath: "" })),
+    listWatchRules: vi.fn(async () => []),
+    saveWatchRule: vi.fn(async () => ({ ok: true, rules: [] })),
+    deleteWatchRule: vi.fn(async () => ({ ok: true, rules: [] })),
+    updateWatchGroup: vi.fn(async () => ({ ok: true, rules: [] })),
+    onWatchRulesUpdated: vi.fn(() => () => {}),
+    onAutoMergeEvent: vi.fn(() => () => {}),
+    onWatchOpenResult: vi.fn(() => () => {}),
   };
 });
 
@@ -957,6 +1011,126 @@ describe("App 高频效率交互", () => {
       document.body.querySelectorAll('[aria-label="源分支列表"] button').length,
     ).toBe(2);
 
+    wrapper.unmount();
+  }, 30_000);
+
+  it("源分支过滤框输入关键词后支持直接按 Enter / ArrowDown+Enter 选中分支", async () => {
+    const { mount } = await import("@vue/test-utils");
+    const App = (await import("../src/App.vue")).default;
+
+    projectsStoreMock.sourceBranches = [
+      "feat/order-list",
+      "fix/pay",
+      "fix/login",
+    ];
+    projectsStoreMock.selectedSourceBranch = "";
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const srcList = document.body.querySelector('[aria-label="源分支列表"]');
+    const srcInput = srcList
+      ?.closest(".wb-col")
+      ?.querySelector<HTMLInputElement>("input.n-input__input-el");
+    expect(srcInput).toBeTruthy();
+
+    // 输入 fix 后直接按 Enter（无需等待防抖结束即可同步 flush 并选中首个匹配项）
+    srcInput!.value = "fix";
+    srcInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    srcInput!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(projectsStoreMock.selectedSourceBranch).toBe("fix/pay");
+
+    // 在过滤框内按 ArrowDown + Enter 选中第二项 fix/login
+    srcInput!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    srcInput!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(projectsStoreMock.selectedSourceBranch).toBe("fix/login");
+
+    wrapper.unmount();
+  }, 30_000);
+
+  it("更新气泡展示 Release Notes，且合并进行中禁用重启安装按钮", async () => {
+    const { mount } = await import("@vue/test-utils");
+    const App = (await import("../src/App.vue")).default;
+    const bridge = await import("../src/renderer/ipc/bridge");
+
+    vi.mocked(bridge.getUpdateStatus).mockResolvedValue({
+      checking: false,
+      current: "1.0.12",
+      latest: "1.1.0",
+      hasUpdate: true,
+      releaseUrl: "https://example.com/releases/v1.1.0",
+      releaseNotes: "- 新增自定义核心环境\n- 修复复用 PR 误关问题",
+      error: "",
+    });
+    vi.mocked(bridge.getUpdateDownload).mockResolvedValue({
+      phase: "downloaded",
+      received: 100,
+      total: 100,
+      percent: 100,
+      filePath: "/tmp/CNB-Tools.dmg",
+      error: "",
+    });
+    mergeStoreMock.running = true;
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const versionBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => (b.textContent || "").includes("v1.0.12"),
+    );
+    expect(versionBtn).toBeTruthy();
+    versionBtn!.click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const text = document.body.textContent || "";
+    expect(text).toContain("新增自定义核心环境");
+    expect(text).toContain("合并进行中，请等待合并完成后再重启安装");
+    const installBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => (b.textContent || "").includes("重启并安装"),
+    ) as HTMLButtonElement | undefined;
+    expect(installBtn).toBeTruthy();
+    expect(installBtn!.disabled).toBe(true);
+
+    mergeStoreMock.running = false;
+    wrapper.unmount();
+  }, 30_000);
+
+  it("核心环境已全选时再次点击核心环境按钮触发 removeSelectedTargets 取消勾选", async () => {
+    const { mount } = await import("@vue/test-utils");
+    const App = (await import("../src/App.vue")).default;
+
+    projectsStoreMock.sourceBranches = ["feat/login", "dev", "test", "gray"];
+    projectsStoreMock.selectedSourceBranch = "feat/login";
+    projectsStoreMock.targetBranches = ["dev", "test", "gray", "main"];
+    mergeStoreMock.targets = ["dev", "test", "gray", "main"];
+    mergeStoreMock.selectedTargets = ["dev", "test", "gray", "main"];
+    mergeStoreMock.removeSelectedTargets.mockClear();
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const coreBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => (b.textContent || "").includes("核心环境"),
+    ) as HTMLButtonElement | undefined;
+    expect(coreBtn).toBeTruthy();
+    expect(coreBtn!.disabled).toBe(false);
+    coreBtn!.click();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(mergeStoreMock.removeSelectedTargets).toHaveBeenCalledWith([
+      "dev",
+      "test",
+      "gray",
+    ]);
     wrapper.unmount();
   }, 30_000);
 });

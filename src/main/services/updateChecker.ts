@@ -21,6 +21,16 @@ export interface LatestRelease {
   body: string;
 }
 
+/** 校验外部打开的 URL 仅允许 http: / https: 协议，拦截 file:/javascript: 等危险协议 */
+export function isSafeExternalUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(String(rawUrl || "").trim());
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 /** "v1.2.3" / "1.2.3" -> [1, 2, 3]；非法段按 0 处理 */
 export function normalizeVersion(v: string): number[] {
   return String(v || "")

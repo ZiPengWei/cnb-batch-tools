@@ -1,5 +1,5 @@
 import type { CnbClient } from "./cnbClient";
-import type { MergePair, MergeResult } from "./mergeTypes";
+import type { MergePair, MergeResult, MergeStyle } from "./mergeTypes";
 import { runBatchMerge } from "./mergeStrategies/merge";
 
 export class MergeService {
@@ -14,12 +14,16 @@ export class MergeService {
     pairs: MergePair[],
     opts?: {
       onLog?: (msg: string, error?: boolean) => void;
+      mergeStyle?: MergeStyle;
+      shouldCancel?: () => boolean;
     }
   ): Promise<MergeResult> {
     return await runBatchMerge(this.client, repo, pairs, {
       onLog: opts?.onLog,
+      mergeStyle: opts?.mergeStyle,
+      shouldCancel: opts?.shouldCancel,
     });
   }
 }
 
-export type { MergePair, MergeResult } from "./mergeTypes";
+export type { MergePair, MergeResult, MergeStyle } from "./mergeTypes";

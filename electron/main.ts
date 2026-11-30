@@ -20,9 +20,14 @@ import path from "node:path";
 import { CnbClient } from "../src/main/services/cnbClient";
 import { MergeService } from "../src/main/services/mergeService";
 import {
+  GitPushWatchService,
+  inspectLocalGitRepo,
+} from "../src/main/services/gitPushWatcher";
+import {
   RELEASES_PAGE_URL,
   fetchLatestRelease,
   isNewerVersion,
+  isSafeExternalUrl,
 } from "../src/main/services/updateChecker";
 import {
   cleanupMacOldBundle,
@@ -30,6 +35,11 @@ import {
   installUpdate,
 } from "../src/main/services/updateInstaller";
 import type { DownloadProgress } from "../src/main/services/updateInstaller";
+import type {
+  AutoMergeEventPayload,
+  CnbBranch,
+  GitWatchRuleInput,
+} from "../src/shared/cnb/types";
 import type {
   BatchMergeRequest,
   BatchMergeResponse,
@@ -58,6 +68,9 @@ export const RENDERER_DIST = path.join(process.env.APP_ROOT, "dist");
 process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL
   ? path.join(process.env.APP_ROOT, "public")
   : RENDERER_DIST;
+
+/** 与 electron-builder.json5 的 appId 保持一致，供 Windows 通知与任务栏分组识别 */
+const APP_ID = "cool.cnb.batch-merge-tools";
 
 let win: BrowserWindow | null;
 
@@ -118,6 +131,7 @@ export interface UpdateStatus {
   latest: string;
   hasUpdate: boolean;
   releaseUrl: string;
+  releaseNotes?: string;
   error: string;
 }
 
@@ -140,6 +154,7 @@ async function runUpdateCheck() {
     latest: updateStatus?.latest || "",
     hasUpdate: updateStatus?.hasUpdate || false,
     releaseUrl: updateStatus?.releaseUrl || RELEASES_PAGE_URL,
+    releaseNotes: updateStatus?.releaseNotes || "",
     error: "",
   });
   try {
@@ -150,6 +165,7 @@ async function runUpdateCheck() {
       latest: rel.version,
       hasUpdate: isNewerVersion(current, rel.version),
       releaseUrl: rel.htmlUrl,
+      releaseNotes: rel.body || "",
       error: "",
     });
   } catch (err: any) {
@@ -159,6 +175,7 @@ async function runUpdateCheck() {
       latest: updateStatus?.latest || "",
       hasUpdate: updateStatus?.hasUpdate || false,
       releaseUrl: updateStatus?.releaseUrl || RELEASES_PAGE_URL,
+      releaseNotes: updateStatus?.releaseNotes || "",
       error: err?.message ? `检查更新失败: ${err.message}` : "检查更新失败",
     });
   }
@@ -441,8 +458,7 @@ ipcMain.handle(
           pinned: r.pinned === true,
         };
       })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x))
-      .sort((a, b) => a.search.localeCompare(b.search));
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
     return { items };
   }
 );
@@ -462,7 +478,7 @@ ipcMain.handle(
       const names = branches
         .map((b) => b.name)
         .filter((x): x is string => Boolean(x));
-      void scheduleBranchSort(payload.repo);
+      void scheduleBranchSort(payload.repo, branches);
       return { branches: names };
     } catch (e) {
       return {
@@ -480,10 +496,12 @@ let branchSortToken = 0;
  * 后台按最新提交时间计算分支排序（分支多时较慢，不阻塞列表展示），
  * 完成后推送 cnb:branches-sorted；渲染层校验 repo 匹配后平滑更新列表。
  */
-async function scheduleBranchSort(repo: string) {
+async function scheduleBranchSort(repo: string, prefetchedBranches?: CnbBranch[]) {
   const token = ++branchSortToken;
   try {
-    const sorted = await cnb.getBranchesSortedByCommitTime(repo);
+    const sorted = await cnb.getBranchesSortedByCommitTime(repo, {
+      branches: prefetchedBranches,
+    });
     if (token !== branchSortToken) return; // 已有更新的排序请求，丢弃旧结果
     const names = sorted
       .map((b) => b.name)
@@ -495,6 +513,51 @@ async function scheduleBranchSort(repo: string) {
   }
 }
 
+/** 已请求安全停止后续分支的批量合并 runId 集合 */
+const cancelledMergeRuns = new Set<string>();
+
+ipcMain.handle(
+  "cnb:compare-branches",
+  async (
+    _event: IpcMainInvokeEvent,
+    payload: { repo: string; source: string; targets: string[] }
+  ): Promise<Record<string, { totalCommits: number } | null>> => {
+    const repo = String(payload?.repo || "");
+    const source = String(payload?.source || "");
+    const targets = Array.isArray(payload?.targets) ? payload.targets : [];
+    const out: Record<string, { totalCommits: number } | null> = {};
+    if (!repo || !source || !targets.length) return out;
+    const CONCURRENCY = 4;
+    let cursor = 0;
+    const worker = async () => {
+      for (;;) {
+        const idx = cursor++;
+        if (idx >= targets.length) return;
+        const target = targets[idx];
+        if (!target) continue;
+        if (target === source) {
+          out[target] = { totalCommits: 0 };
+          continue;
+        }
+        out[target] = await cnb.compareBranches(repo, target, source);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, targets.length) }, worker)
+    );
+    return out;
+  }
+);
+
+ipcMain.handle(
+  "cnb:cancel-batch-merge",
+  (_event: IpcMainInvokeEvent, payload?: { runId?: string }) => {
+    const id = String(payload?.runId || "unknown");
+    cancelledMergeRuns.add(id);
+    return { ok: true };
+  }
+);
+
 ipcMain.handle(
   "cnb:batch-merge",
   async (
@@ -502,17 +565,49 @@ ipcMain.handle(
     payload: BatchMergeRequest
   ): Promise<BatchMergeResponse> => {
     const runId = payload.runId || "unknown";
-    return await mergeService.runBatchMerge(payload.repo, payload.pairs, {
-      onLog: (text, error) => {
-        event.sender.send("cnb:batch-merge-log", { runId, text, error });
-      },
-    });
+    cancelledMergeRuns.delete(runId);
+    try {
+      return await mergeService.runBatchMerge(payload.repo, payload.pairs, {
+        mergeStyle: payload.mergeStyle,
+        shouldCancel: () => cancelledMergeRuns.has(runId),
+        onLog: (text, error) => {
+          event.sender.send("cnb:batch-merge-log", { runId, text, error });
+        },
+      });
+    } finally {
+      cancelledMergeRuns.delete(runId);
+    }
   }
 );
 
 ipcMain.handle("shell:open-external", async (_event, url: string) => {
+  if (!isSafeExternalUrl(url)) {
+    throw new Error("仅允许打开 http/https 协议的外部链接");
+  }
   await shell.openExternal(url);
 });
+
+// ---------- 原生主题与窗口底色同步 ----------
+
+function syncWindowBackground() {
+  if (!win || win.isDestroyed()) return;
+  win.setBackgroundColor(
+    nativeTheme.shouldUseDarkColors ? "#0C0E12" : "#F4F6F9"
+  );
+}
+
+ipcMain.handle(
+  "app:set-theme-mode",
+  (_event: IpcMainInvokeEvent, mode: "system" | "dark" | "light") => {
+    if (mode === "system" || mode === "dark" || mode === "light") {
+      nativeTheme.themeSource = mode;
+      syncWindowBackground();
+    }
+    return { ok: true, dark: nativeTheme.shouldUseDarkColors };
+  }
+);
+
+nativeTheme.on("updated", () => syncWindowBackground());
 
 // ---------- 系统通知（批量合并完成提醒，点击唤起主窗口） ----------
 
@@ -552,6 +647,130 @@ ipcMain.handle("app:copy-text", (_event, text: string) => {
   }
 });
 
+// ---------- 本地 Git Push 监听与自动合并 ----------
+
+let gitWatcher: GitPushWatchService | null = null;
+/** 点击后台自动合并通知时若窗口刚新建，暂存待打开的结果事件并在页面就绪后补发 */
+let pendingOpenWatchResult: AutoMergeEventPayload | null = null;
+
+function ensureGitWatcher(): GitPushWatchService {
+  if (gitWatcher) return gitWatcher;
+  gitWatcher = new GitPushWatchService({
+    storageFile: path.join(app.getPath("userData"), "git-watch-rules.json"),
+    hasCredentials: () => cnb.hasCredentials(),
+    runMerge: (repo, pairs, opts) =>
+      mergeService.runBatchMerge(repo, pairs, {
+        mergeStyle: opts?.mergeStyle,
+        onLog: opts?.onLog,
+      }),
+    onRulesChanged: (rules) => {
+      try {
+        win?.webContents?.send?.("cnb:watch-rules-updated", rules);
+      } catch {
+        /* 窗口可能未创建或已销毁，忽略 */
+      }
+    },
+    onAutoMergeEvent: (ev) => {
+      try {
+        win?.webContents?.send?.("cnb:watch-auto-merge-event", ev);
+      } catch {
+        /* ignore */
+      }
+    },
+    onNotify: (payload) => {
+      try {
+        if (!Notification.isSupported()) return;
+        const n = new Notification({
+          title: payload.title,
+          body: payload.body.slice(0, 220),
+          silent: false,
+        });
+        n.on("click", () => {
+          const hadReadyWindow = Boolean(
+            win && !win.isDestroyed() && !win.webContents.isLoading()
+          );
+          showMainWindow();
+          if (hadReadyWindow && win && !win.isDestroyed()) {
+            win.webContents.send("cnb:watch-open-result", payload.event);
+          } else {
+            pendingOpenWatchResult = payload.event;
+          }
+        });
+        n.show();
+      } catch {
+        /* 通知异常不影响监听主流程 */
+      }
+    },
+  });
+  return gitWatcher;
+}
+
+ipcMain.handle("app:pick-directory", async () => {
+  const options: Electron.OpenDialogOptions = {
+    title: "选择本地 Git 仓库目录",
+    properties: ["openDirectory"],
+  };
+  const res =
+    win && !win.isDestroyed()
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+  if (res.canceled || !res.filePaths.length) {
+    return { canceled: true, path: "" };
+  }
+  return { canceled: false, path: res.filePaths[0] };
+});
+
+ipcMain.handle(
+  "cnb:watch-inspect-dir",
+  (_event: IpcMainInvokeEvent, payload: { localPath: string }) => {
+    return inspectLocalGitRepo(String(payload?.localPath || ""));
+  }
+);
+
+ipcMain.handle("cnb:watch-list-rules", () => {
+  return ensureGitWatcher().listRules();
+});
+
+ipcMain.handle(
+  "cnb:watch-save-rule",
+  (_event: IpcMainInvokeEvent, payload: GitWatchRuleInput) => {
+    try {
+      const svc = ensureGitWatcher();
+      const rule = svc.upsertRule(payload);
+      return { ok: true, rule, rules: svc.listRules() };
+    } catch (e: any) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : String(e || "保存规则失败"),
+      };
+    }
+  }
+);
+
+ipcMain.handle(
+  "cnb:watch-delete-rule",
+  (_event: IpcMainInvokeEvent, payload: { id: string }) => {
+    const svc = ensureGitWatcher();
+    const ok = svc.deleteRule(String(payload?.id || ""));
+    return { ok, rules: svc.listRules() };
+  }
+);
+
+ipcMain.handle(
+  "cnb:watch-update-group",
+  (
+    _event: IpcMainInvokeEvent,
+    payload: { group: string; enabled?: boolean; targets?: string[] }
+  ) => {
+    const svc = ensureGitWatcher();
+    const rules = svc.updateGroup(String(payload?.group || ""), {
+      enabled: payload?.enabled,
+      targets: payload?.targets,
+    });
+    return { ok: true, rules };
+  }
+);
+
 // ---------- 合并进行中的退出保护 ----------
 
 /** 批量合并是否进行中（渲染层经 app:set-merge-running 同步） */
@@ -570,6 +789,8 @@ app.on("before-quit", (e) => {
     return;
   }
   isQuitting = true;
+  gitWatcher?.dispose();
+  gitWatcher = null;
 });
 
 let forceQuitConfirmed = false;
@@ -775,17 +996,34 @@ function computeInitialWindowBounds() {
 }
 
 /**
- * 固定页面缩放 100%：
- * - 禁用触控板捏合缩放（setVisualZoomLevelLimits）
- * - Ctrl+滚轮触发的 zoom-changed 一律重置回 1
- * 应用无菜单栏，用户误触缩放后没有任何恢复入口，故直接固定。
+ * 受控页面缩放：
+ * - 禁用触控板捏合缩放（setVisualZoomLevelLimits）防止误触
+ * - 支持 ⌘/Ctrl + +/- 在 85%~135% 间阶梯调节、⌘/Ctrl + 0 一键重置回 100%
+ * - Ctrl+滚轮缩放同样钳制在 85%~135% 安全区间内
  */
 function pinZoomLevel(wc: WebContents) {
   wc.setVisualZoomLevelLimits(1, 1).catch(() => {
     /* 旧版本 API 可能不存在，忽略 */
   });
   wc.on("zoom-changed", () => {
-    wc.setZoomFactor(1);
+    wc.setZoomFactor(clamp(wc.getZoomFactor(), 0.85, 1.35));
+  });
+  wc.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) {
+      return;
+    }
+    if (input.key === "0") {
+      event.preventDefault();
+      wc.setZoomFactor(1);
+    } else if (input.key === "=" || input.key === "+") {
+      event.preventDefault();
+      const next = Math.round((wc.getZoomFactor() + 0.1) * 100) / 100;
+      wc.setZoomFactor(clamp(next, 0.85, 1.35));
+    } else if (input.key === "-") {
+      event.preventDefault();
+      const next = Math.round((wc.getZoomFactor() - 0.1) * 100) / 100;
+      wc.setZoomFactor(clamp(next, 0.85, 1.35));
+    }
   });
 }
 
@@ -920,12 +1158,20 @@ function createWindow() {
     if (win && win.isDestroyed()) win = null;
   });
 
-  // 固定页面缩放 100%（防误触 Ctrl+滚轮 / 触控板捏合）
+  // 受控页面缩放（禁用捏合误触，支持 ⌘/Ctrl + +/-/0 在 85%~135% 间调节）
   pinZoomLevel(win.webContents);
 
-  // Test active push message to Renderer-process.
+  // 点击后台自动合并通知唤起新建窗口后，等渲染进程挂载完再补发结果弹窗打开事件
   win.webContents.on("did-finish-load", () => {
-    win?.webContents.send("main-process-message", new Date().toLocaleString());
+    if (pendingOpenWatchResult && win && !win.isDestroyed()) {
+      const ev = pendingOpenWatchResult;
+      pendingOpenWatchResult = null;
+      setTimeout(() => {
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("cnb:watch-open-result", ev);
+        }
+      }, 400);
+    }
   });
 
   if (VITE_DEV_SERVER_URL) {
@@ -955,13 +1201,15 @@ app.on("activate", () => {
 });
 
 app.whenReady().then(() => {
-  // Windows 系统通知需要 AppUserModelId，否则 Toast 不弹出
+  // Windows 系统通知需要与 electron-builder appId 一致的 AppUserModelId
   if (process.platform === "win32") {
-    app.setAppUserModelId(app.getName());
+    app.setAppUserModelId(APP_ID);
   }
   // macOS 应用内更新会把旧版保留为 .old，本次已是新版启动 → 清理上次备份
   cleanupMacOldBundle();
   closeAction = loadCloseAction();
+  // 启动本地 Git Push 后台监听服务（关窗驻留 Dock / 托盘时仍持续工作）
+  ensureGitWatcher();
   createWindow();
   // 自动检查更新：启动后延迟 3 秒（不阻塞启动），之后每 6 小时一次。
   // 仅提示（渲染层角标/弹层），不自动下载、不强制更新。

@@ -197,4 +197,117 @@ describe('BatchMergeConfirmDialog 目标标签可移除与合并历史', () => {
     expect(text).not.toContain('次合并')
     wrapper.unmount()
   })
+
+  it('打开确认弹窗时并发预检领先提交数并支持浏览器打开 Diff 链接', async () => {
+    const invokeMock = vi.fn(async (channel: string) => {
+      if (channel === 'cnb:compare-branches') {
+        return {
+          dev: { totalCommits: 3 },
+          gray: { totalCommits: 0 },
+        }
+      }
+      return undefined
+    })
+    ;(globalThis as any).window.ipcRenderer = {
+      on: vi.fn(),
+      off: vi.fn(),
+      invoke: invokeMock,
+    }
+
+    const run = vi.fn()
+    const wrapper = mount(BatchMergeConfirmDialog, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        repo: 'org/repo',
+        sourceBranches: ['feat/pay'],
+        targetCount: 2,
+        targetBranches: ['dev', 'gray'],
+        logLines: [],
+        run,
+      },
+    })
+
+    for (let i = 0; i < 6; i++) {
+      await nextTick()
+      await Promise.resolve()
+    }
+
+    const text = document.body.textContent || ''
+    expect(text).toContain('+3')
+    expect(text).toContain('无变更')
+
+    const diffBtn = document.body.querySelector(
+      '[aria-label="查看 feat/pay 到 dev 的代码差异"]',
+    ) as HTMLElement | null
+    expect(diffBtn).toBeTruthy()
+    diffBtn!.click()
+    await Promise.resolve()
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'shell:open-external',
+      'https://cnb.cool/org/repo/-/compare/dev...feat%2Fpay',
+    )
+    wrapper.unmount()
+  })
+
+  it('支持切换合并方式并在运行中点击停止后续分支 emit cancel-run', async () => {
+    let resolveRun!: (v: any) => void
+    const run = vi.fn(
+      () =>
+        new Promise((r) => {
+          resolveRun = r
+        }),
+    )
+
+    const wrapper = mount(BatchMergeConfirmDialog, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        repo: 'org/repo',
+        sourceBranches: ['feat'],
+        targetCount: 2,
+        targetBranches: ['dev', 'test'],
+        logLines: [],
+        run,
+        mergeStyle: 'merge',
+      },
+    })
+    await nextTick()
+
+    const squashInput = document.body.querySelector(
+      'input[type="radio"][value="squash"]',
+    ) as HTMLInputElement | null
+    expect(squashInput).toBeTruthy()
+    squashInput!.click()
+    await nextTick()
+    expect(wrapper.emitted('update:mergeStyle')?.[0]?.[0]).toBe('squash')
+
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (b) => (b.textContent || '').trim() === '确认',
+    )
+    ;(confirmBtn as HTMLButtonElement).click()
+    await nextTick()
+    await nextTick()
+
+    const stopBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (b) => (b.textContent || '').trim() === '停止后续分支',
+    )
+    expect(stopBtn).toBeTruthy()
+    ;(stopBtn as HTMLButtonElement).click()
+    await nextTick()
+
+    expect(wrapper.emitted('cancel-run')).toBeTruthy()
+
+    resolveRun({
+      ok: true,
+      merged: [],
+      conflicts: [],
+      noop: [],
+      failures: [],
+      cancelled: true,
+    })
+    await nextTick()
+    wrapper.unmount()
+  })
 })

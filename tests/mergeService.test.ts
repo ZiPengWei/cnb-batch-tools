@@ -343,6 +343,240 @@ describe("MergeService.runBatchMerge（每个目标分支独立处理）", () =>
     expect(res.failures[0].reason).toContain("超时");
     expect(client.closePull).toHaveBeenCalledWith(REPO, "61");
   });
+
+  it("复用已有 open PR 遇到代码冲突时跳过但不关闭原 PR", async () => {
+    vi.useFakeTimers();
+    const client = createClientMock();
+    client.createPull.mockResolvedValueOnce({
+      status: "error",
+      message: "pull request already exists",
+    });
+    client.findOpenPull.mockResolvedValueOnce({
+      number: "71",
+      state: "open",
+      head: { ref: "refs/heads/feat" },
+      base: { ref: "refs/heads/dev" },
+    });
+    client.getPull.mockResolvedValueOnce({
+      number: "71",
+      state: "open",
+      mergeable_state: "conflict",
+      blocked_on: "code_conflict",
+    });
+
+    const service = new MergeService(client as any);
+    const onLog = vi.fn();
+    const p = service.runBatchMerge(
+      REPO,
+      [{ source: "feat", target: "dev" }],
+      { onLog },
+    );
+    await vi.runAllTimersAsync();
+    const res = await p;
+    vi.useRealTimers();
+
+    expect(res.ok).toBe(false);
+    expect(client.closePull).not.toHaveBeenCalled();
+    expect(res.conflicts).toEqual([
+      {
+        type: "conflict",
+        source: "feat",
+        target: "dev",
+        reason: "检测到代码冲突（不可合并）（复用已有 PR，未自动关闭）",
+        prNumber: "71",
+        reused: true,
+      },
+    ]);
+    const texts = onLog.mock.calls.map((c) => String(c[0]));
+    expect(
+      texts.some((t) =>
+        t.includes("✗ 检测到冲突，已跳过（复用已有 PR，未关闭）: feat -> dev (PR #71)"),
+      ),
+    ).toBe(true);
+  });
+
+  it("复用已有 open PR 合并接口报错或检测超时时均不关闭原 PR", async () => {
+    vi.useFakeTimers();
+    const client = createClientMock();
+    client.createPull
+      .mockResolvedValueOnce({ status: "error", message: "exists" })
+      .mockResolvedValueOnce({ status: "error", message: "exists" });
+    client.findOpenPull
+      .mockResolvedValueOnce({ number: "81", state: "open" })
+      .mockResolvedValueOnce({ number: "82", state: "open" });
+    client.getPull.mockImplementation(async (_repo: string, num: string) => {
+      if (num === "81") {
+        return { number: "81", state: "open", mergeable_state: "mergeable" };
+      }
+      return { number: "82", state: "open", mergeable_state: "checking" };
+    });
+    client.mergePull.mockRejectedValueOnce(new Error("分支保护限制"));
+
+    const service = new MergeService(client as any);
+    const p = service.runBatchMerge(REPO, [
+      { source: "feat", target: "dev" },
+      { source: "feat", target: "test" },
+    ]);
+    await vi.runAllTimersAsync();
+    const res = await p;
+    vi.useRealTimers();
+
+    expect(res.ok).toBe(false);
+    expect(client.closePull).not.toHaveBeenCalled();
+    expect(res.failures).toHaveLength(2);
+    expect(res.failures[0]).toMatchObject({
+      target: "dev",
+      prNumber: "81",
+      reused: true,
+    });
+    expect(res.failures[0].reason).toContain("未自动关闭");
+    expect(res.failures[1]).toMatchObject({
+      target: "test",
+      prNumber: "82",
+      reused: true,
+    });
+    expect(res.failures[1].reason).toContain("未自动关闭");
+  });
+
+  it("PR 受代码评审门禁阻塞（waiting_review）时快速失败，不盲等 30 轮超时", async () => {
+    vi.useFakeTimers();
+    const client = createClientMock();
+    client.createPull.mockResolvedValueOnce({ number: "91" });
+    client.getPull.mockResolvedValue({
+      number: "91",
+      state: "open",
+      mergeable_state: "blocked",
+      blocked_on: "waiting_review",
+    });
+
+    const service = new MergeService(client as any);
+    const p = service.runBatchMerge(REPO, [{ source: "feat", target: "main" }]);
+    await vi.runAllTimersAsync();
+    const res = await p;
+    vi.useRealTimers();
+
+    expect(res.ok).toBe(false);
+    expect(client.getPull).toHaveBeenCalledTimes(1);
+    expect(res.failures[0].reason).toContain("waiting_review");
+    expect(client.closePull).toHaveBeenCalledWith(REPO, "91");
+  });
+
+  it("PR 因 status_check 轮询超时时，失败原因明确透出 blocked_on=status_check", async () => {
+    vi.useFakeTimers();
+    const client = createClientMock();
+    client.createPull.mockResolvedValueOnce({ number: "92" });
+    client.getPull.mockResolvedValue({
+      number: "92",
+      state: "open",
+      mergeable_state: "blocked",
+      blocked_on: "status_check",
+    });
+
+    const service = new MergeService(client as any);
+    const p = service.runBatchMerge(REPO, [{ source: "feat", target: "main" }]);
+    await vi.runAllTimersAsync();
+    const res = await p;
+    vi.useRealTimers();
+
+    expect(res.ok).toBe(false);
+    expect(client.getPull).toHaveBeenCalledTimes(30);
+    expect(res.failures[0].reason).toContain("status_check");
+    expect(client.closePull).toHaveBeenCalledWith(REPO, "92");
+  });
+
+  it("传入 mergeStyle=squash 时透传给 client.mergePull", async () => {
+    vi.useFakeTimers();
+    const client = createClientMock();
+    client.createPull.mockResolvedValueOnce({ number: "101" });
+    client.getPull.mockResolvedValueOnce({
+      number: "101",
+      state: "open",
+      mergeable_state: "mergeable",
+    });
+    client.mergePull.mockResolvedValueOnce({ merged: true, message: "ok" });
+
+    const service = new MergeService(client as any);
+    const p = service.runBatchMerge(
+      REPO,
+      [{ source: "feat", target: "main" }],
+      { mergeStyle: "squash" },
+    );
+    await vi.runAllTimersAsync();
+    const res = await p;
+    vi.useRealTimers();
+
+    expect(res.ok).toBe(true);
+    expect(client.mergePull).toHaveBeenCalledWith(REPO, "101", {
+      commitTitle: "Merge feat into main [Batch Tool]",
+      mergeStyle: "squash",
+    });
+  });
+
+  it("shouldCancel 在第二个分支前触发时安全跳过后续分支并返回 cancelled=true", async () => {
+    vi.useFakeTimers();
+    const client = createClientMock();
+    let cancelFlag = false;
+    client.createPull.mockResolvedValueOnce({ number: "111" });
+    client.getPull.mockResolvedValueOnce({
+      number: "111",
+      state: "open",
+      mergeable_state: "mergeable",
+    });
+    client.mergePull.mockImplementationOnce(async () => {
+      cancelFlag = true;
+      return { merged: true, message: "ok" };
+    });
+
+    const service = new MergeService(client as any);
+    const p = service.runBatchMerge(
+      REPO,
+      [
+        { source: "feat", target: "dev" },
+        { source: "feat", target: "test" },
+        { source: "feat", target: "gray" },
+      ],
+      { shouldCancel: () => cancelFlag },
+    );
+    await vi.runAllTimersAsync();
+    const res = await p;
+    vi.useRealTimers();
+
+    expect(res.cancelled).toBe(true);
+    expect(res.merged).toEqual([
+      { type: "merged", source: "feat", target: "dev", prNumber: "111" },
+    ]);
+    expect(res.noop).toEqual([
+      { type: "noop", source: "feat", target: "test", reason: "用户手动停止，未执行" },
+      { type: "noop", source: "feat", target: "gray", reason: "用户手动停止，未执行" },
+    ]);
+    expect(client.createPull).toHaveBeenCalledTimes(1);
+  });
+
+  it("shouldCancel 在 waitUntilMergeable 轮询期间触发时关闭临时 PR 并返回 cancelled=true", async () => {
+    vi.useFakeTimers();
+    const client = createClientMock();
+    let cancelFlag = false;
+    client.createPull.mockResolvedValueOnce({ number: "121" });
+    client.getPull.mockImplementationOnce(async () => {
+      cancelFlag = true;
+      return { number: "121", state: "open", mergeable_state: "checking" };
+    });
+
+    const service = new MergeService(client as any);
+    const p = service.runBatchMerge(
+      REPO,
+      [{ source: "feat", target: "dev" }],
+      { shouldCancel: () => cancelFlag },
+    );
+    await vi.runAllTimersAsync();
+    const res = await p;
+    vi.useRealTimers();
+
+    expect(res.cancelled).toBe(true);
+    expect(client.mergePull).not.toHaveBeenCalled();
+    expect(client.closePull).toHaveBeenCalledWith(REPO, "121");
+    expect(res.noop[0].reason).toContain("手动停止");
+  });
 });
 
 describe("CnbClient", () => {

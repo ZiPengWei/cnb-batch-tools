@@ -11,10 +11,20 @@ export type MergeableCheck =
   | { ok: true; details: CnbPull }
   | {
       ok: false;
-      kind: "conflict" | "noop" | "merged" | "closed" | "timeout";
+      kind:
+        | "conflict"
+        | "noop"
+        | "merged"
+        | "closed"
+        | "blocked"
+        | "cancelled"
+        | "timeout";
       details?: CnbPull;
       reason: string;
     };
+
+const MERGEABLE_BACKOFF_MS = [350, 700, 1100];
+const MERGED_BACKOFF_MS = [500, 1000];
 
 /**
  * 轮询等待 PR 进入可判定状态（基于 CNB 的 mergeable_state / blocked_on）：
@@ -22,8 +32,9 @@ export type MergeableCheck =
  * - conflict / blocked_on=code_conflict → 代码冲突
  * - state=merged → 已被合并（如手动在网页合并）
  * - state=closed → 已被关闭
- * - checking / merging → 继续等待
- * - 超时 → timeout
+ * - waiting_review / internal_error / 其他稳定门禁 → 快速返回 blocked
+ * - checking / merging / status_check → 继续等待（渐进退避）
+ * - 超时 → timeout（保留最后一次 blocked_on 诊断信息）
  */
 export async function waitUntilMergeable(
   client: CnbClient,
@@ -33,15 +44,35 @@ export async function waitUntilMergeable(
     maxRetries?: number;
     pollIntervalMs?: number;
     onProgress?: (msg: string) => void;
+    shouldCancel?: () => boolean;
   }
 ): Promise<MergeableCheck> {
   const maxRetries = opts?.maxRetries ?? 30;
-  const pollIntervalMs = opts?.pollIntervalMs ?? 1500;
+  const fixedIntervalMs = opts?.pollIntervalMs;
 
   let lastDetails: CnbPull | undefined;
+  let lastBlockedOn = "";
+  let blockedStreak = 0;
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
-    await sleep(pollIntervalMs);
+    if (opts?.shouldCancel?.()) {
+      return {
+        ok: false,
+        kind: "cancelled",
+        details: lastDetails,
+        reason: "用户手动停止合并",
+      };
+    }
+    const delayMs = fixedIntervalMs ?? (MERGEABLE_BACKOFF_MS[attempt] ?? 1500);
+    await sleep(delayMs);
+    if (opts?.shouldCancel?.()) {
+      return {
+        ok: false,
+        kind: "cancelled",
+        details: lastDetails,
+        reason: "用户手动停止合并",
+      };
+    }
     const details = await client.getPull(repo, pullNumber);
     lastDetails = details;
 
@@ -77,14 +108,64 @@ export async function waitUntilMergeable(
       };
     }
 
+    if (blockedOn) {
+      if (blockedOn === lastBlockedOn) {
+        blockedStreak += 1;
+      } else {
+        lastBlockedOn = blockedOn;
+        blockedStreak = 1;
+      }
+    } else {
+      lastBlockedOn = "";
+      blockedStreak = 0;
+    }
+
+    if (blockedOn === "internal_error") {
+      return {
+        ok: false,
+        kind: "blocked",
+        details,
+        reason: "服务端合并检查异常（internal_error）",
+      };
+    }
+    if (
+      (blockedOn === "waiting_review" || blockedOn === "review_required") &&
+      (mergeableState !== "checking" || blockedStreak >= 2)
+    ) {
+      return {
+        ok: false,
+        kind: "blocked",
+        details,
+        reason: "受分支保护限制：需要代码评审通过（waiting_review）",
+      };
+    }
+    if (
+      blockedOn &&
+      blockedOn !== "status_check" &&
+      mergeableState !== "checking" &&
+      mergeableState !== "merging" &&
+      mergeableState !== "mergeable" &&
+      blockedStreak >= 2
+    ) {
+      return {
+        ok: false,
+        kind: "blocked",
+        details,
+        reason: `受分支保护或门禁限制（blocked_on=${blockedOn}）`,
+      };
+    }
+
     if (mergeableState === "mergeable") return { ok: true, details };
-    // checking / merging / 其他 → 继续轮询
+    // checking / merging / status_check / 其他 → 继续轮询
   }
+  const lastBlocked = String(lastDetails?.blocked_on || "");
   return {
     ok: false,
     kind: "timeout",
     details: lastDetails,
-    reason: "超时：无法确认是否可合并（服务器可能需要更多时间）",
+    reason: lastBlocked
+      ? `超时：门禁检查未通过或未完成（blocked_on=${lastBlocked}）`
+      : "超时：无法确认是否可合并（服务器可能需要更多时间）",
   };
 }
 
@@ -105,11 +186,12 @@ export async function waitUntilMerged(
   | { ok: false; details?: CnbPull; reason: string }
 > {
   const maxRetries = opts?.maxRetries ?? 15;
-  const pollIntervalMs = opts?.pollIntervalMs ?? 2000;
+  const fixedIntervalMs = opts?.pollIntervalMs;
 
   let lastDetails: CnbPull | undefined;
   for (let attempt = 0; attempt < maxRetries; attempt++) {
-    await sleep(pollIntervalMs);
+    const delayMs = fixedIntervalMs ?? (MERGED_BACKOFF_MS[attempt] ?? 2000);
+    await sleep(delayMs);
     const details = await client.getPull(repo, pullNumber);
     lastDetails = details;
     const state = String(details.state || "");

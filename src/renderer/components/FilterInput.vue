@@ -6,7 +6,7 @@
       :disabled="disabled"
       :placeholder="placeholder"
       :value="inner"
-      @keydown.escape="onEscape"
+      @keydown="onKeydown"
       @update:value="onInput"
     >
       <template #prefix>
@@ -59,6 +59,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'update:modelValue', v: string): void
+  (e: 'navigate', event: KeyboardEvent): void
 }>()
 
 const inner = ref(props.modelValue)
@@ -93,6 +94,13 @@ function onInput(v: string) {
   }, props.delay)
 }
 
+function flushPending() {
+  if (!timer) return
+  clearTimeout(timer)
+  timer = null
+  emit('update:modelValue', inner.value)
+}
+
 function onEscape(e: KeyboardEvent) {
   if (timer) {
     clearTimeout(timer)
@@ -105,6 +113,25 @@ function onEscape(e: KeyboardEvent) {
     emit('update:modelValue', '')
   } else {
     inputRef.value?.blur()
+  }
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.isComposing) return
+  if (e.key === 'Escape') {
+    onEscape(e)
+    return
+  }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault()
+    flushPending()
+    emit('navigate', e)
+    return
+  }
+  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault()
+    flushPending()
+    emit('navigate', e)
   }
 }
 

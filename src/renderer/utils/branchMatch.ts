@@ -35,11 +35,64 @@ export function isSubsequence(needle: string, haystack: string): boolean {
 }
 
 export function matchesBranch(query: string, branch: string): boolean {
-  const q = query.trim().toLowerCase()
-  if (!q) return true
-  const s = branch.toLowerCase()
-  if (s.includes(q)) return true
-  return isSubsequence(q, s)
+  return scoreBranchMatch(query, branch) > 0
+}
+
+/**
+ * 计算分支名与搜索词的匹配相关度得分（0 = 不匹配，分数越高越靠前）：
+ * 完全相等 > 前缀命中 > 分隔符后段前缀 > 连续子串 > 子序列。
+ */
+export function scoreBranchMatch(query: string, branch: string): number {
+  const q = (query || '').trim().toLowerCase()
+  if (!q) return 1
+  const s = (branch || '').toLowerCase()
+  if (!s) return 0
+  if (s === q) return 1000
+  if (s.startsWith(q)) return 800 - Math.min(100, s.length - q.length)
+  if (s.includes(`/${q}`) || s.includes(`-${q}`) || s.includes(`_${q}`)) {
+    return 650 - Math.min(100, s.indexOf(q))
+  }
+  const idx = s.indexOf(q)
+  if (idx >= 0) return 500 - Math.min(100, idx)
+  if (isSubsequence(q, s)) return 200 - Math.min(100, s.length)
+  return 0
+}
+
+/**
+ * 计算仓库路径与搜索词的匹配相关度得分（仓库主名命中权重高于命名空间命中）。
+ */
+export function scoreRepoMatch(
+  query: string,
+  display: string,
+  search?: string,
+): number {
+  const q = (query || '').trim().toLowerCase()
+  if (!q) return 1
+  const { name } = splitRepoPath(display)
+  const nameLower = name.toLowerCase()
+  const fullLower = (search || display || '').toLowerCase()
+  if (!fullLower) return 0
+  if (nameLower === q || fullLower === q) return 1000
+  if (nameLower.startsWith(q)) {
+    return 850 - Math.min(100, nameLower.length - q.length)
+  }
+  if (fullLower.startsWith(q)) {
+    return 750 - Math.min(80, fullLower.length - q.length)
+  }
+  if (nameLower.includes(`-${q}`) || nameLower.includes(`_${q}`)) {
+    return 680 - Math.min(80, nameLower.indexOf(q))
+  }
+  const nameIdx = nameLower.indexOf(q)
+  if (nameIdx >= 0) return 600 - Math.min(80, nameIdx)
+  const fullIdx = fullLower.indexOf(q)
+  if (fullIdx >= 0) return 450 - Math.min(80, fullIdx)
+  if (isSubsequence(q, nameLower)) {
+    return 260 - Math.min(80, nameLower.length)
+  }
+  if (isSubsequence(q, fullLower)) {
+    return 150 - Math.min(80, fullLower.length)
+  }
+  return 0
 }
 
 /**
@@ -147,11 +200,13 @@ export function parseMergeProgress(
   let e2eStep = 0
   let e2eTotal = 0
 
+  const sortedTargets = [...targets].sort((a, b) => b.length - a.length)
+
   const findTargetInLine = (line: string): string | null => {
     const arrowIdx = line.indexOf('->')
     if (arrowIdx < 0) return null
     const after = line.slice(arrowIdx + 2).trim()
-    for (const t of targets) {
+    for (const t of sortedTargets) {
       if (
         after === t ||
         after.startsWith(`${t} `) ||
@@ -183,7 +238,11 @@ export function parseMergeProgress(
       statuses[target] = 'merged'
     } else if (line.startsWith('✗ 检测到冲突')) {
       statuses[target] = 'conflict'
-    } else if (line.startsWith('无变更，跳过:') || line.startsWith('无需合并（无变更）:')) {
+    } else if (
+      line.startsWith('无变更，跳过:') ||
+      line.startsWith('无需合并（无变更）:') ||
+      line.startsWith('已停止，跳过')
+    ) {
       statuses[target] = 'noop'
     } else if (
       line.startsWith('创建 PR 失败:') ||
