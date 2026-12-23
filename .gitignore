@@ -28,12 +28,15 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-# --- AI 助手工作目录 ---
+# --- AI 助手工作目录与本地指令 ---
 .workbuddy/
+.trae/
+.claude/
+.cursor/
+AGENTS.md
+CLAUDE.md
 # 编辑器和调试器
-.vscode/*
-!.vscode/extensions.json
-!.vscode/settings.json
+.vscode/
 .idea/
 *.swp
 *.swo
@@ -59,7 +62,9 @@ $RECYCLE.BIN/
 .env.development.local
 .env.test.local
 .env.production.local
+.env.*.local
 *.pem
+*.key
 
 # --- 测试覆盖率 ---
 coverage/
@@ -79,3 +84,7 @@ output/
 # 测试临时产物（安装器真实环境验证等）
 e2e/tmp-installer/
 e2e/tmp-real/
+
+# --- 图标生成中间产物 ---
+build/icon.iconset/
+build/source.png
