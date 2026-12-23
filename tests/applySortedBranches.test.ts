@@ -17,6 +17,7 @@ vi.mock("../src/renderer/ipc/bridge", () => ({
 }));
 
 import { useProjectsStore } from "../src/renderer/store/projects";
+import { useMergeStore } from "../src/renderer/store/merge";
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -77,5 +78,33 @@ describe("projects store applySortedBranches", () => {
     store.applySortedBranches("org/a", []);
 
     expect(store.sourceBranches).toEqual(["dev"]);
+  });
+
+  it("用户正在交互分支列表时暂存排序结果，点击应用后才重排", () => {
+    const store = useProjectsStore();
+    store.selectedRepo = "org/a";
+    store.sourceBranches = ["dev", "main", "feat/x"];
+    store.targetBranches = ["dev", "main", "feat/x"];
+    store.setUserInteractingWithBranches(true);
+
+    store.applySortedBranches("org/a", ["feat/x", "dev", "main"]);
+    expect(store.sourceBranches).toEqual(["dev", "main", "feat/x"]);
+    expect(store.pendingSortedBranches?.branches).toEqual(["feat/x", "dev", "main"]);
+
+    store.applyPendingSortedBranches();
+    expect(store.sourceBranches).toEqual(["feat/x", "dev", "main"]);
+    expect(store.pendingSortedBranches).toBeNull();
+  });
+
+  it("chooseSourceBranch 自动剔除已选目标中的同名分支防止锁死", () => {
+    const projects = useProjectsStore();
+    const merge = useMergeStore();
+    projects.selectedRepo = "org/a";
+    merge.targets = ["dev", "test"];
+    merge.selectedTargets = ["dev", "test"];
+
+    const removed = projects.chooseSourceBranch("dev");
+    expect(removed).toBe(true);
+    expect(merge.selectedTargets).toEqual(["test"]);
   });
 });

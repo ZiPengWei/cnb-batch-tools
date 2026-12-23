@@ -142,9 +142,15 @@ vi.mock("../src/renderer/store/watch", () => {
 vi.mock("../src/renderer/ipc/bridge", () => {
   return {
     onBatchMergeLog: vi.fn(() => () => {}),
+    onBatchMergeProgress: vi.fn(() => () => {}),
     batchMerge: vi.fn(),
     cancelBatchMerge: vi.fn(async () => ({ ok: true })),
     compareBranchesBatch: vi.fn(async () => ({})),
+    loadSavedAuth: vi.fn(async () => null),
+    consumePendingEvents: vi.fn(async () => ({
+      autoMergeEvents: [],
+      authExpired: null,
+    })),
     setAuth: vi.fn(),
     clearAuth: vi.fn(),
     setRepoPinned: vi.fn(),
@@ -152,6 +158,7 @@ vi.mock("../src/renderer/ipc/bridge", () => {
     listProjects: vi.fn(),
     listBranches: vi.fn(),
     onBranchesSorted: vi.fn(() => () => {}),
+    onBranchesSorting: vi.fn(() => () => {}),
     openExternal: vi.fn(),
     notify: vi.fn(async () => ({ ok: true })),
     copyText: vi.fn(async () => ({ ok: true })),
@@ -258,8 +265,6 @@ describe("App 合并弹窗日志", () => {
         id: `org/p${id}`,
         display: `org/p${id}`,
         search: `org/p${id}`,
-        pinyinFull: "",
-        pinyinInitials: "",
       };
     });
     projectsStoreMock.selectedRepo = "org/p1";
@@ -345,8 +350,6 @@ describe("App 合并弹窗日志", () => {
         id: `org/p${id}`,
         display: `org/p${id}`,
         search: `org/p${id}`,
-        pinyinFull: "",
-        pinyinInitials: "",
       };
     });
     projectsStoreMock.selectedRepo = "org/p1";
@@ -430,7 +433,7 @@ describe("App 合并弹窗日志", () => {
     await nextTick();
 
     const confirmBtn = Array.from(document.body.querySelectorAll("button")).find(
-      (b) => (b.textContent || "").trim() === "确认"
+      (b) => (b.textContent || "").trim().startsWith("确认")
     );
     expect(confirmBtn).toBeTruthy();
     (confirmBtn as HTMLButtonElement).click();
@@ -443,10 +446,9 @@ describe("App 合并弹窗日志", () => {
       '[data-testid="confirm-log-wrapper"]'
     ) as HTMLDivElement | null;
     expect(logWrap).toBeTruthy();
-    const logContent =
-      (logWrap!.querySelector(".n-log .n-scrollbar-container") as
-        | HTMLDivElement
-        | null) || (logWrap!.querySelector(".n-log") as HTMLDivElement | null);
+    const logContent = logWrap!.querySelector(
+      '[data-testid="confirm-log-scroll"]'
+    ) as HTMLDivElement | null;
     expect(logContent).toBeTruthy();
 
     Object.defineProperty(logContent!, "scrollHeight", {
@@ -568,10 +570,10 @@ describe("BatchMergeFinishDialog 结果明细", () => {
     await nextTick();
 
     const text = document.body.textContent || "";
-    expect(text).toContain("✓ fix-1 -> test");
-    expect(text).toContain("✗ fix-1 -> dev");
+    expect(text).toContain("✓ fix-1 → test");
+    expect(text).toContain("✗ fix-1 → dev");
     expect(text).toContain("检测到代码冲突（不可合并）");
-    expect(text).toContain("fix-1 -> gray（无变更）");
+    expect(text).toContain("fix-1 → gray（无变更）");
     expect(text).toContain("部分合并完成");
 
     wrapper.unmount();
@@ -817,7 +819,7 @@ describe("App 快捷键 / 窗口标题 / 仓库网页入口", () => {
     const App = (await import("../src/App.vue")).default;
 
     projectsStoreMock.items = [
-      { id: "org/demo", display: "org/demo", search: "org/demo", pinyinFull: "", pinyinInitials: "" },
+      { id: "org/demo", display: "org/demo", search: "org/demo" },
     ];
     projectsStoreMock.selectedRepo = "org/demo";
 
@@ -1131,6 +1133,30 @@ describe("App 高频效率交互", () => {
       "test",
       "gray",
     ]);
+    wrapper.unmount();
+  }, 30_000);
+
+  it("发车坞可循环切换合并方式，且 Ctrl/Cmd+/ 打开快捷键速查面板", async () => {
+    const { mount } = await import("@vue/test-utils");
+    const App = (await import("../src/App.vue")).default;
+
+    mergeStoreMock.mergeStyle = "merge";
+    mergeStoreMock.setMergeStyle.mockClear();
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const styleBtn = document.body.querySelector(".style-pill") as HTMLButtonElement | null;
+    expect(styleBtn).toBeTruthy();
+    expect(styleBtn!.textContent?.trim()).toBe("Merge");
+    styleBtn!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mergeStoreMock.setMergeStyle).toHaveBeenCalledWith("squash");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", ctrlKey: true, bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(document.body.textContent || "").toContain("快捷键速查");
+
     wrapper.unmount();
   }, 30_000);
 });

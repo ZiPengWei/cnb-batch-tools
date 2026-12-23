@@ -1,4 +1,6 @@
 import axios, { AxiosError, AxiosInstance } from "axios";
+import fs from "node:fs";
+import path from "node:path";
 import type {
   CnbApiError,
   CnbBranch,
@@ -24,6 +26,59 @@ const defaultRetry: RetryConfig = {
 const MAX_COMMIT_TIME_CACHE = 5000;
 /** 单次后台排序最多发起的未缓存提交时间查询数（防止巨型老仓库触发 429 风暴） */
 const DEFAULT_MAX_UNCACHED_COMMIT_LOOKUPS = 120;
+/** 分支比较结果短期缓存 TTL 与上限（消除确认弹窗预检 → 执行合并的重复请求） */
+const COMPARE_CACHE_TTL_MS = 15_000;
+const MAX_COMPARE_CACHE = 200;
+/** 提交时间缓存持久化防抖时间（毫秒） */
+const COMMIT_CACHE_SAVE_DEBOUNCE_MS = 1500;
+/** 大仓库采样排序时优先探测的核心/主干分支判断 */
+const PRIORITY_BRANCH_NAMES = new Set([
+  "main",
+  "master",
+  "dev",
+  "develop",
+  "test",
+  "testing",
+  "gray",
+  "pre",
+  "prod",
+  "production",
+  "uat",
+  "sit",
+  "staging",
+]);
+
+function isPriorityBranchName(name: string): boolean {
+  const lower = (name || "").trim().toLowerCase();
+  if (!lower) return false;
+  if (PRIORITY_BRANCH_NAMES.has(lower)) return true;
+  return (
+    lower.startsWith("release/") ||
+    lower.startsWith("rel/") ||
+    lower.startsWith("hotfix/")
+  );
+}
+
+/** 解析 Retry-After 响应头（支持秒数或 HTTP 日期），返回毫秒数并钳制在 200ms~15s */
+function parseRetryAfterMs(axiosErr: AxiosError): number | null {
+  const headers = axiosErr.response?.headers as Record<string, unknown> | undefined;
+  if (!headers) return null;
+  const raw =
+    headers["retry-after"] ?? headers["Retry-After"];
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const seconds = Number(s);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(15_000, Math.max(200, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(s);
+  if (Number.isFinite(dateMs)) {
+    const diff = dateMs - Date.now();
+    if (diff > 0) return Math.min(15_000, Math.max(200, diff));
+  }
+  return null;
+}
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -102,7 +157,13 @@ async function requestWithRetry<T>(
         : undefined;
       const retriable = isRetriableStatus(status, retry);
       if (!retriable || i === retry.total) break;
-      const backoff = retry.backoffMs * Math.max(1, i + 1);
+      const retryAfter =
+        status === 429 && axios.isAxiosError(axiosErr)
+          ? parseRetryAfterMs(axiosErr)
+          : null;
+      const baseBackoff = retry.backoffMs * Math.max(1, i + 1);
+      const jitter = 0.75 + Math.random() * 0.5;
+      const backoff = retryAfter ?? Math.round(baseBackoff * jitter);
       await sleep(backoff);
     }
   }
@@ -134,6 +195,14 @@ export class CnbClient {
   private authCheckPending = false;
   /** 分支提交时间内存缓存：key = `${repo}\0${commitSha}` -> 毫秒时间戳（仅缓存有效时间 > 0） */
   private commitTimeCache = new Map<string, number>();
+  /** 可选的提交时间缓存持久化文件路径 */
+  private commitTimeCacheFile: string | null = null;
+  private commitTimeCacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 分支比较结果短期缓存：key = `${repo}\0${base}\0${head}` -> { ts, value } */
+  private compareCache = new Map<
+    string,
+    { ts: number; value: { totalCommits: number } }
+  >();
 
   constructor(baseUrl = "https://api.cnb.cool", token: string | null = null) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
@@ -288,7 +357,8 @@ export class CnbClient {
       const res = await requestWithRetry(() =>
         this.http.get<CnbUser>("https://cnb.cool/user", {
           headers: { Cookie: cookie },
-        })
+          _authVerify: true,
+        } as any)
       );
       return { ok: true, user: res.data };
     } catch (e) {
@@ -487,6 +557,80 @@ export class CnbClient {
     return cached;
   }
 
+  /** 绑定提交时间缓存持久化文件（加载历史缓存，后续写入防抖原子落盘） */
+  attachCommitTimeCacheFile(filePath: string): void {
+    const clean = String(filePath || "").trim();
+    if (!clean) return;
+    this.commitTimeCacheFile = clean;
+    try {
+      if (!fs.existsSync(clean)) return;
+      const parsed = JSON.parse(fs.readFileSync(clean, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      if (!parsed || typeof parsed !== "object") return;
+      for (const [k, v] of Object.entries(parsed)) {
+        const ts = Number(v);
+        if (k.includes("\0") && Number.isFinite(ts) && ts > 0) {
+          this.commitTimeCache.set(k, ts);
+        }
+      }
+      // 超出上限按最旧条目裁剪
+      while (this.commitTimeCache.size > MAX_COMMIT_TIME_CACHE) {
+        const oldest = this.commitTimeCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.commitTimeCache.delete(oldest);
+      }
+    } catch {
+      /* 缓存文件损坏时静默忽略 */
+    }
+  }
+
+  /** 立即冲刷待落盘的提交时间缓存（退出前可选调用） */
+  flushCommitTimeCache(): void {
+    if (this.commitTimeCacheSaveTimer) {
+      clearTimeout(this.commitTimeCacheSaveTimer);
+      this.commitTimeCacheSaveTimer = null;
+    }
+    if (!this.commitTimeCacheFile) return;
+    try {
+      const obj: Record<string, number> = {};
+      for (const [k, v] of this.commitTimeCache.entries()) {
+        obj[k] = v;
+      }
+      const dir = path.dirname(this.commitTimeCacheFile);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${this.commitTimeCacheFile}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(obj), "utf8");
+      fs.renameSync(tmp, this.commitTimeCacheFile);
+    } catch {
+      /* 落盘失败不影响运行 */
+    }
+  }
+
+  private scheduleSaveCommitTimeCache(): void {
+    if (!this.commitTimeCacheFile || this.commitTimeCacheSaveTimer) return;
+    this.commitTimeCacheSaveTimer = setTimeout(() => {
+      this.commitTimeCacheSaveTimer = null;
+      this.flushCommitTimeCache();
+    }, COMMIT_CACHE_SAVE_DEBOUNCE_MS);
+    if (typeof this.commitTimeCacheSaveTimer.unref === "function") {
+      this.commitTimeCacheSaveTimer.unref();
+    }
+  }
+
+  /** 清理分支比较短期缓存（不传 repo 时清空全部） */
+  invalidateCompareCache(repo?: string): void {
+    if (!repo) {
+      this.compareCache.clear();
+      return;
+    }
+    const prefix = `${repo}\0`;
+    for (const key of Array.from(this.compareCache.keys())) {
+      if (key.startsWith(prefix)) this.compareCache.delete(key);
+    }
+  }
+
   private setCachedCommitTime(repo: string, sha: string, ts: number): void {
     if (!sha || ts <= 0) return;
     const key = `${repo}\0${sha}`;
@@ -497,6 +641,7 @@ export class CnbClient {
       if (oldest !== undefined) this.commitTimeCache.delete(oldest);
     }
     this.commitTimeCache.set(key, ts);
+    this.scheduleSaveCommitTimeCache();
   }
 
   /**
@@ -535,6 +680,17 @@ export class CnbClient {
       const CONCURRENCY = 6;
       const maxLookups =
         opts?.maxUncachedLookups ?? DEFAULT_MAX_UNCACHED_COMMIT_LOOKUPS;
+      // 分支数超出单次探测上限时，优先探测主干/核心环境/release/hotfix 分支，其余保持原序
+      if (uncached.length > maxLookups) {
+        const prioritized: CnbBranch[] = [];
+        const rest: CnbBranch[] = [];
+        for (const b of uncached) {
+          if (isPriorityBranchName(b.name || "")) prioritized.push(b);
+          else rest.push(b);
+        }
+        uncached.length = 0;
+        uncached.push(...prioritized, ...rest);
+      }
       const inFlightBySha = new Map<string, Promise<number>>();
       let cursor = 0;
       let networkCount = 0;
@@ -601,6 +757,7 @@ export class CnbClient {
 
   /**
    * 比较两个分支的差异，用于预检“无变更”（noop）。
+   * 内置 15s 短期缓存，消除确认弹窗预检 → 执行合并的重复网络请求。
    * 返回 { totalCommits }；接口失败时返回 null（不阻塞主流程）。
    */
   async compareBranches(
@@ -608,6 +765,16 @@ export class CnbClient {
     base: string,
     head: string
   ): Promise<{ totalCommits: number } | null> {
+    const cacheKey = `${repo}\0${base}\0${head}`;
+    const now = Date.now();
+    const cached = this.compareCache.get(cacheKey);
+    if (cached) {
+      if (now - cached.ts <= COMPARE_CACHE_TTL_MS) {
+        return cached.value;
+      }
+      this.compareCache.delete(cacheKey);
+    }
+
     const repoPath = encodeRepoPath(repo);
     const baseHead = `${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
     try {
@@ -616,7 +783,13 @@ export class CnbClient {
       );
       const data = res.data as any;
       const total = Number(data?.total_commits ?? data?.commits?.length ?? 0);
-      return { totalCommits: Number.isFinite(total) ? total : 0 };
+      const value = { totalCommits: Number.isFinite(total) ? total : 0 };
+      if (this.compareCache.size >= MAX_COMPARE_CACHE) {
+        const oldest = this.compareCache.keys().next().value;
+        if (oldest !== undefined) this.compareCache.delete(oldest);
+      }
+      this.compareCache.set(cacheKey, { ts: now, value });
+      return value;
     } catch {
       return null;
     }
@@ -644,13 +817,17 @@ export class CnbClient {
       const apiErr = extractErrorMessage(e);
       if (isNoChangeError(apiErr.message))
         return { status: "noop", message: apiErr.message };
-      return { status: "error", message: apiErr.message };
+      return {
+        status: "error",
+        message: apiErr.message,
+        ...(apiErr.status ? { code: apiErr.status } : {}),
+      };
     }
   }
 
   /**
    * 查找源/目标分支相同的 open 状态 PR（用于复用已存在的 PR）
-   * CNB 支持按 base_ref 过滤，源分支在客户端按 head.ref 过滤
+   * CNB 支持按 base_ref 过滤，源分支在客户端按 head.ref 过滤；最多翻 5 页防止超多 PR 漏查。
    */
   async findOpenPull(
     repo: string,
@@ -658,23 +835,31 @@ export class CnbClient {
     targetBranch: string
   ): Promise<CnbPull | null> {
     const repoPath = encodeRepoPath(repo);
+    const pageSize = 100;
+    const maxPages = 5;
     try {
-      const params = {
-        state: "open",
-        base_ref: targetBranch,
-        page: 1,
-        page_size: 100,
-      };
-      const res = await requestWithRetry(() =>
-        this.http.get<CnbPull[]>(`/${repoPath}/-/pulls`, { params })
-      );
-      const list = res.data || [];
-      return (
-        list.find((p) => {
-          const headRef = String(p?.head?.ref || "").replace(/^refs\/heads\//, "");
+      for (let page = 1; page <= maxPages; page++) {
+        const params = {
+          state: "open",
+          base_ref: targetBranch,
+          page,
+          page_size: pageSize,
+        };
+        const res = await requestWithRetry(() =>
+          this.http.get<CnbPull[]>(`/${repoPath}/-/pulls`, { params })
+        );
+        const list = res.data || [];
+        const matched = list.find((p) => {
+          const headRef = String(p?.head?.ref || "").replace(
+            /^refs\/heads\//,
+            ""
+          );
           return headRef === sourceBranch;
-        }) || null
-      );
+        });
+        if (matched) return matched;
+        if (list.length < pageSize) break;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -716,8 +901,10 @@ export class CnbClient {
         { timeout: 30_000 }
       )
     );
+    const merged = Boolean(res.data?.merged);
+    if (merged) this.invalidateCompareCache(repo);
     return {
-      merged: Boolean(res.data?.merged),
+      merged,
       message: res.data?.message || "",
       sha: res.data?.sha,
     };

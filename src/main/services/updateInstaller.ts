@@ -271,11 +271,32 @@ export async function downloadAsset(
 
   await new Promise<void>((resolve, reject) => {
     const total = Number(res.headers?.["content-length"]) || asset.size;
+    const hash = asset.sha256 ? createHash("sha256") : null;
     let received = 0;
     let lastReported = -1;
+    let settled = false;
     const out = fs.createWriteStream(filePath);
-    res.data.on("data", (chunk: Buffer) => {
-      received += chunk.length;
+
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      try {
+        out.destroy();
+      } catch {
+        /* ignore */
+      }
+      try {
+        fs.rmSync(filePath, { force: true });
+      } catch {
+        /* 清理残缺文件失败忽略 */
+      }
+      reject(err);
+    };
+
+    res.data.on("data", (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (hash) hash.update(buf);
+      received += buf.length;
       const percent = total ? Math.min(100, Math.round((received / total) * 100)) : 0;
       if (onProgress && percent !== lastReported) {
         lastReported = percent;
@@ -283,22 +304,27 @@ export async function downloadAsset(
       }
     });
     res.data.pipe(out);
-    out.on("finish", () => resolve());
-    out.on("error", reject);
-    res.data.on("error", reject);
+    out.on("finish", () => {
+      if (settled) return;
+      settled = true;
+      if (hash && asset.sha256) {
+        const actual = hash.digest("hex");
+        if (actual !== asset.sha256) {
+          try {
+            fs.rmSync(filePath, { force: true });
+          } catch {
+            /* 清理失败忽略 */
+          }
+          reject(new Error("下载文件校验失败（sha256 不匹配），已删除临时文件"));
+          return;
+        }
+      }
+      resolve();
+    });
+    out.on("error", fail);
+    res.data.on("error", fail);
   });
 
-  if (asset.sha256) {
-    const actual = sha256File(filePath);
-    if (actual !== asset.sha256) {
-      try {
-        fs.unlinkSync(filePath);
-      } catch {
-        /* 清理失败忽略 */
-      }
-      throw new Error("下载文件校验失败（sha256 不匹配），已删除临时文件");
-    }
-  }
   return { filePath, size: fs.statSync(filePath).size };
 }
 
@@ -500,10 +526,14 @@ export function replaceMacApp(
     } catch {
       /* 无标记或 xattr 失败均忽略（open 仍可进行） */
     }
-    const child = spawn("/bin/sh", ["-c", `sleep 1; /usr/bin/open "${bundlePath}"`], {
-      detached: true,
-      stdio: "ignore",
-    });
+    const child = spawn(
+      "/bin/sh",
+      ["-c", 'sleep 1; /usr/bin/open "$1"', "_", bundlePath],
+      {
+        detached: true,
+        stdio: "ignore",
+      },
+    );
     child.unref();
   } catch (e) {
     // 替换失败：清理临时副本（已换入的正式名是回滚后的旧版，保持不动）
@@ -516,7 +546,7 @@ export function replaceMacApp(
     const raw = e instanceof Error ? e.message : String(e);
     const msg = raw.startsWith("复制安装文件失败") || raw.startsWith("替换应用失败")
       ? raw
-      : `替换分支失败（应用：${bundlePath}；备份：${oldPath}）：${raw}`;
+      : `替换应用失败（应用：${bundlePath}；备份：${oldPath}）：${raw}`;
     // movedOld 且回滚也失败时旧版仍在 .old——错误信息里提示恢复方式
     const hint = movedOld && !fs.existsSync(bundlePath)
       ? `（原应用已备份在 ${oldPath}，可手动改名为 ${MAC_APP_NAME} 恢复）`

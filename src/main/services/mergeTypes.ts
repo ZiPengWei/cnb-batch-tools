@@ -36,6 +36,22 @@ export type MergeMerged = {
   prNumber?: string;
 };
 
+export type MergeTargetStatus =
+  | "pending"
+  | "running"
+  | "merged"
+  | "conflict"
+  | "noop"
+  | "failed";
+
+export type MergeProgressEvent = {
+  target: string;
+  source: string;
+  status: MergeTargetStatus;
+  prNumber?: string;
+  reason?: string;
+};
+
 /**
  * 批量合并结果：
  * - merged: 成功合并的分支对

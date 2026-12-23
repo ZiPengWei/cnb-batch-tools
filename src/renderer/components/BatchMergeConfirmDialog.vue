@@ -7,6 +7,7 @@
     :show="show"
     :style="modalStyle"
     :title="confirmRunning ? runningTitle : confirmTitle"
+    @after-leave="onAfterLeave"
     @update:show="setShow"
   >
     <div class="confirm-body">
@@ -53,7 +54,10 @@
               @close="emit('remove-target', target)"
             >
               <span class="target-tag-inner wb-mono">
-                <span>{{ target }}</span>
+                <span
+                  class="target-tag-name wb-ellipsis"
+                  :title="target"
+                >{{ target }}</span>
                 <span
                   v-if="precheckLoading && !(target in precheckMap)"
                   class="precheck-pill is-loading"
@@ -228,39 +232,27 @@
           class="log-wrapper"
           data-testid="confirm-log-wrapper"
         >
-          <div class="terminal-head">
-            <div class="terminal-title">
-              <span class="terminal-live-dot" />
-              <AppIcon
-                name="terminal"
-                :size="13"
-              />
-              <span>实时执行日志</span>
-            </div>
-            <span class="terminal-count wb-mono">
-              {{ progress.percent }}% · {{ logLines.length }} lines
-            </span>
-          </div>
-          <div class="terminal-progress-track">
-            <div
-              class="terminal-progress-fill"
-              :style="{ transform: `scaleX(${Math.max(0.04, progress.percent / 100)})` }"
-            />
-            <div class="terminal-progress-sheen" />
-          </div>
-          <div
-            v-if="confirmLogHint"
-            class="hint"
-          >
-            <n-text depth="3">
-              {{ confirmLogHint }}
-            </n-text>
-          </div>
           <div class="terminal-body wb-mono">
-            <n-log
-              :log="logLines.join('\n')"
-              :rows="10"
-            />
+            <TerminalLogView
+              :auto-scroll="true"
+              :empty-text="confirmLogHint || '暂无日志输出'"
+              :lines="displayLogEntries"
+              :max-height="220"
+              :progress-percent="progress.percent"
+              :right-meta="`${progress.percent}% · ${logLines.length} lines`"
+              :show-count="false"
+            >
+              <template #toolbar-left>
+                <div class="terminal-title">
+                  <span class="terminal-live-dot" />
+                  <AppIcon
+                    name="terminal"
+                    :size="13"
+                  />
+                  <span>实时执行日志</span>
+                </div>
+              </template>
+            </TerminalLogView>
           </div>
         </div>
       </n-collapse-transition>
@@ -273,10 +265,12 @@
             取消
           </n-button>
           <n-button
+            :disabled="!canSubmit"
             type="primary"
             @click="confirmRun"
           >
             确认
+            <kbd class="confirm-kbd wb-mono">{{ confirmShortcutLabel }}</kbd>
           </n-button>
         </template>
         <template v-else>
@@ -305,15 +299,20 @@
  * 用途：批量合并前的确认弹窗，合并过程中实时点亮目标分支状态、推进进度条并滚动终端日志。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { compareBranchesBatch, openExternal } from '../ipc/bridge'
-import type { MergeHistoryEntry, MergeRunSummary, MergeStyle } from '../store/merge'
+import { compareBranchesBatch, getPlatform, openExternal } from '../ipc/bridge'
+import type {
+  MergeHistoryEntry,
+  MergeLogLine,
+  MergeRunSummary,
+  MergeStyle,
+  MergeTargetStatus,
+} from '../store/merge'
 import { formatRelativeTime } from '../store/merge'
 import { parseMergeProgress } from '../utils/branchMatch'
 import {
   NAlert,
   NButton,
   NCollapseTransition,
-  NLog,
   NModal,
   NRadioButton,
   NRadioGroup,
@@ -321,6 +320,7 @@ import {
   NText,
 } from '../ui/naive'
 import AppIcon from './AppIcon.vue'
+import TerminalLogView, { type TerminalLogEntry } from './TerminalLogView.vue'
 
 export type BatchMergeConfirmDialogExposed = {
   confirmRun: () => Promise<void>
@@ -334,7 +334,8 @@ const props = withDefaults(
     sourceBranches: string[]
     targetCount: number
     targetBranches?: string[]
-    logLines: string[]
+    logLines: Array<string | MergeLogLine>
+    targetProgress?: Record<string, MergeTargetStatus>
     run: (repo: string, sourceBranches: string[]) => Promise<MergeRunSummary | null>
     disableCloseWhenRunning?: boolean
     history?: MergeHistoryEntry[]
@@ -348,6 +349,7 @@ const props = withDefaults(
   {
     disableCloseWhenRunning: true,
     targetBranches: () => [],
+    targetProgress: () => ({}),
     history: () => [],
     modalWidth: 'min(620px, 92vw)',
     confirmTitle: '确认合并',
@@ -366,6 +368,7 @@ const emit = defineEmits<{
   (e: 'run-finish', summary: MergeRunSummary | null): void
   (e: 'remove-target', name: string): void
   (e: 'cancel-run'): void
+  (e: 'after-leave'): void
 }>()
 
 const confirmRunning = ref(false)
@@ -375,6 +378,38 @@ const precheckLoading = ref(false)
 let precheckSeq = 0
 
 const primarySource = computed(() => props.sourceBranches[0] || '')
+const isWindows = getPlatform() === 'win32'
+const confirmShortcutLabel = computed(() => (isWindows ? 'Ctrl+↵' : '⌘↵'))
+
+const canSubmit = computed(() => {
+  if (!props.repo || !props.sourceBranches.length) return false
+  if (props.targetBranches.length > 0) return true
+  // 兼容旧单测：未显式传 targetBranches 数组但传入 targetCount > 0 的情形
+  return props.targetCount > 0 && !didClearTargets.value
+})
+
+const didClearTargets = ref(false)
+watch(
+  () => props.targetBranches.length,
+  (len, prev) => {
+    if (len === 0 && (prev ?? 0) > 0) didClearTargets.value = true
+    else if (len > 0) didClearTargets.value = false
+  },
+)
+watch(
+  () => props.show,
+  (open) => {
+    if (open) didClearTargets.value = false
+  },
+)
+
+const displayLogEntries = computed<TerminalLogEntry[]>(() =>
+  props.logLines.map((item) => (typeof item === 'string' ? { text: item } : item)),
+)
+
+const rawLogTexts = computed(() =>
+  props.logLines.map((item) => (typeof item === 'string' ? item : item.text)),
+)
 
 const allTargetsNoop = computed(() => {
   if (precheckLoading.value || !props.targetBranches.length) return false
@@ -440,9 +475,31 @@ const repoRuns = computed(() =>
 const lastRun = computed(() => repoRuns.value[0] || null)
 const recentRuns = computed(() => repoRuns.value.slice(0, 5))
 
-const progress = computed(() =>
-  parseMergeProgress(props.targetBranches, props.logLines),
-)
+const progress = computed(() => {
+  const structured = props.targetProgress || {}
+  const targets = props.targetBranches
+  const hasStructured = targets.some((t) => t in structured)
+  if (!hasStructured || !targets.length) {
+    return parseMergeProgress(targets, rawLogTexts.value)
+  }
+  const statuses: Record<string, MergeTargetStatus> = {}
+  let completed = 0
+  let runningCount = 0
+  for (const t of targets) {
+    const st: MergeTargetStatus = structured[t] || 'pending'
+    statuses[t] = st
+    if (st === 'merged' || st === 'conflict' || st === 'noop' || st === 'failed') {
+      completed += 1
+    } else if (st === 'running') {
+      runningCount += 1
+    }
+  }
+  const percent = Math.min(
+    100,
+    Math.round(((completed + runningCount * 0.45) / targets.length) * 100),
+  )
+  return { statuses, completed, total: targets.length, percent }
+})
 
 const modalStyle = computed(() => ({
   width: props.modalWidth,
@@ -472,7 +529,13 @@ function stopRunning() {
   confirmRunning.value = false
 }
 
+function onAfterLeave() {
+  confirmRunning.value = false
+  emit('after-leave')
+}
+
 async function confirmRun() {
+  if (!canSubmit.value) return
   const repo = props.repo
   if (!repo) return
   if (!props.sourceBranches.length) return
@@ -482,36 +545,21 @@ async function confirmRun() {
   await nextTick()
 
   const summary = await props.run(repo, props.sourceBranches)
-  emit('run-finish', summary)
-
-  confirmRunning.value = false
+  // 退场期间保持运行态视图（不把 confirmRunning 提前复位，防止闪烁回确认表单）
   setShow(false)
+  emit('run-finish', summary)
 }
 
 watch(
   () => props.show,
   (val) => {
-    if (!val) confirmRunning.value = false
-  },
-)
-
-watch(
-  () => props.logLines.length,
-  async () => {
-    if (!confirmRunning.value) return
-    await nextTick()
-    const el = confirmLogEl.value
-    if (!el) return
-    const logContent =
-      el.querySelector('.n-log .n-scrollbar-container') ||
-      el.querySelector('.n-log')
-    if (!(logContent instanceof HTMLElement)) return
-    logContent.scrollTop = logContent.scrollHeight
+    // 仅在重新打开时确保回到干净的确认态；关闭退场期间由 onAfterLeave 复位
+    if (val) confirmRunning.value = false
   },
 )
 
 function onModalKeydown(e: KeyboardEvent) {
-  if (!props.show || confirmRunning.value) return
+  if (!props.show || confirmRunning.value || !canSubmit.value) return
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     e.preventDefault()
     e.stopPropagation()
@@ -619,6 +667,11 @@ defineExpose<BatchMergeConfirmDialogExposed>({
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 100%;
+}
+
+.target-tag-name {
+  max-width: 180px;
 }
 
 .precheck-pill {
@@ -829,14 +882,6 @@ defineExpose<BatchMergeConfirmDialogExposed>({
   overflow: hidden;
 }
 
-.terminal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 7px 11px;
-  background-color: var(--wb-bg-elevated);
-}
-
 .terminal-title {
   display: inline-flex;
   align-items: center;
@@ -855,58 +900,24 @@ defineExpose<BatchMergeConfirmDialogExposed>({
   animation: wb-pulse 1.5s ease-in-out infinite;
 }
 
-.terminal-count {
-  font-size: 11px;
-  color: var(--wb-text-3);
-}
-
-.terminal-progress-track {
-  position: relative;
-  height: 2.5px;
-  width: 100%;
-  background-color: var(--wb-divider);
-  overflow: hidden;
-}
-
-.terminal-progress-fill {
-  height: 100%;
-  width: 100%;
-  transform-origin: left center;
-  background: linear-gradient(90deg, var(--wb-accent-strong), var(--wb-accent));
-  transition: transform 240ms var(--wb-ease-out);
-}
-
-.terminal-progress-sheen {
-  position: absolute;
-  inset: 0;
-  width: 32%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(255, 255, 255, 0.45),
-    transparent
-  );
-  animation: wb-progress-sheen 1.6s linear infinite;
-  pointer-events: none;
-}
-
-@keyframes wb-progress-sheen {
-  0% {
-    transform: translateX(-120%);
-  }
-  100% {
-    transform: translateX(420%);
-  }
-}
-
-.hint {
-  display: block;
-  padding: 8px 11px 0;
-  font-size: 12px;
-}
-
 .terminal-body {
-  padding: 8px 10px;
+  padding: 0;
+}
+
+.confirm-kbd {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background-color: rgba(255, 255, 255, 0.22);
+  font-size: 10.5px;
+  line-height: 1.4;
+  opacity: 0.92;
+}
+
+:root[data-theme='dark'] .confirm-kbd {
+  background-color: rgba(0, 0, 0, 0.16);
 }
 
 .dialog-actions {

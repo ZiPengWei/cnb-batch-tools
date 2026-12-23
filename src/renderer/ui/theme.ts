@@ -144,6 +144,14 @@ export const darkThemeOverrides: GlobalThemeOverrides = {
     iconColor: '#38BDF8',
     border: '1px solid rgba(148, 163, 184, 0.16)',
   },
+  Card: {
+    colorModal: '#151922',
+    borderRadius: '12px',
+    borderColor: 'rgba(148, 163, 184, 0.16)',
+    titleFontSizeMedium: '15px',
+    titleFontWeight: '600',
+    titleTextColor: '#ECEFF4',
+  },
   Tag: {
     borderRadius: '6px',
     heightMedium: '24px',
@@ -295,6 +303,14 @@ export const lightThemeOverrides: GlobalThemeOverrides = {
     textColor: '#334155',
     iconColor: '#0284C7',
     border: '1px solid #E2E8F0',
+  },
+  Card: {
+    colorModal: '#FFFFFF',
+    borderRadius: '12px',
+    borderColor: '#E2E8F0',
+    titleFontSizeMedium: '15px',
+    titleFontWeight: '600',
+    titleTextColor: '#0F172A',
   },
   Tag: {
     borderRadius: '6px',

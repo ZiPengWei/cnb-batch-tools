@@ -1,15 +1,22 @@
 import { acceptHMRUpdate, defineStore } from "pinia";
-import type { MergeStyle } from "../../main/services/mergeTypes";
+import type {
+  MergeStyle,
+  MergeTargetStatus,
+} from "../../main/services/mergeTypes";
 import {
   batchMerge,
   cancelBatchMerge,
   notify,
   onBatchMergeLog,
+  onBatchMergeProgress,
   setMergeRunning,
 } from "../ipc/bridge";
-import { useProjectsStore } from "./projects";
+import {
+  registerSourceBranchSelectedHook,
+  useProjectsStore,
+} from "./projects";
 
-export type { MergeStyle };
+export type { MergeStyle, MergeTargetStatus };
 
 const isE2E =
   (import.meta as any).env?.VITE_E2E === "1" ||
@@ -194,6 +201,8 @@ export const useMergeStore = defineStore("merge", {
     /** 上次 setTargets 时所属的仓库（用于识别仓库切换，强制走恢复分支） */
     lastTargetsRepo: "",
     logLines: [] as MergeLogLine[],
+    /** 结构化各目标分支实时合并状态（由主进程 cnb:batch-merge-progress 直接推送） */
+    targetProgress: {} as Record<string, MergeTargetStatus>,
     running: false,
     cancelling: false,
     activeRunId: "",
@@ -318,6 +327,7 @@ export const useMergeStore = defineStore("merge", {
       this.targets = [];
       this.selectedTargets = [];
       this.lastTargetsRepo = "";
+      this.targetProgress = {};
     },
     toggleTarget(name: string) {
       if (this.selectedTargets.includes(name)) {
@@ -420,6 +430,9 @@ export const useMergeStore = defineStore("merge", {
       this.running = true;
       this.cancelling = false;
       this.logLines = [];
+      const initProgress: Record<string, MergeTargetStatus> = {};
+      for (const t of this.selectedTargets) initProgress[t] = "pending";
+      this.targetProgress = initProgress;
       const runId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
       this.activeRunId = runId;
       this.log("=== 开始批量合并 ===");
@@ -427,6 +440,7 @@ export const useMergeStore = defineStore("merge", {
       if (isE2E) {
         try {
           const steps = Math.min(200, Math.max(30, totalOps * 2));
+          const targetsSnap = [...this.selectedTargets];
           let cancelled = false;
           await new Promise<void>((resolve) => {
             let i = 0;
@@ -439,6 +453,15 @@ export const useMergeStore = defineStore("merge", {
               }
               i += 1;
               this.log(`E2E step ${i}/${steps}`);
+              const ratio = i / steps;
+              const doneCount = Math.floor(ratio * targetsSnap.length);
+              const nextProg: Record<string, MergeTargetStatus> = {};
+              targetsSnap.forEach((t, idx) => {
+                if (idx < doneCount) nextProg[t] = "merged";
+                else if (idx === doneCount && ratio < 1) nextProg[t] = "running";
+                else nextProg[t] = "pending";
+              });
+              this.targetProgress = nextProg;
               if (i >= steps) {
                 window.clearInterval(timer);
                 resolve();
@@ -460,6 +483,9 @@ export const useMergeStore = defineStore("merge", {
               cancelled: true,
             };
           }
+          const doneProg: Record<string, MergeTargetStatus> = {};
+          for (const t of targetsSnap) doneProg[t] = "merged";
+          this.targetProgress = doneProg;
           this.log(`全部已合并，成功 PR 数量：${totalOps}`);
           return {
             ok: true,
@@ -492,11 +518,20 @@ export const useMergeStore = defineStore("merge", {
 
       void this.syncMergeRunning(true);
       let stopListen: (() => void) | null = null;
+      let stopProgressListen: (() => void) | null = null;
       try {
         stopListen = onBatchMergeLog((e) => {
           if (e?.runId && e.runId !== this.activeRunId) return;
           if (!e?.text) return;
           this.log(e.text, !!e.error);
+        });
+        stopProgressListen = onBatchMergeProgress((e) => {
+          if (e?.runId && e.runId !== this.activeRunId) return;
+          if (!e?.target || !e?.status) return;
+          this.targetProgress = {
+            ...this.targetProgress,
+            [e.target]: e.status,
+          };
         });
         const res = await batchMerge(payload);
         const summary: MergeRunSummary = {
@@ -563,6 +598,7 @@ export const useMergeStore = defineStore("merge", {
         return summary;
       } finally {
         stopListen?.();
+        stopProgressListen?.();
         this.running = false;
         this.cancelling = false;
         this.activeRunId = "";
@@ -570,6 +606,16 @@ export const useMergeStore = defineStore("merge", {
       }
     },
   },
+});
+
+// 注册源分支选择钩子：当源分支与已选目标同名时自动剔除，防止右列目标被禁用锁死
+registerSourceBranchSelectedHook((branch) => {
+  const store = useMergeStore();
+  if (store.selectedTargets.includes(branch)) {
+    store.removeSelectedTargets([branch]);
+    return true;
+  }
+  return false;
 });
 
 // 开发模式下支持 store 热更新（否则 HMR 后仍复用旧 store 实例）

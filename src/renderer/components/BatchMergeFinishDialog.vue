@@ -6,6 +6,7 @@
     :style="modalStyle"
     :title="finishTitle"
     :type="dialogType"
+    @after-leave="emit('after-leave')"
     @update:show="setShow"
   >
     <div class="finish-body">
@@ -69,7 +70,7 @@
             class="detail-row"
           >
             <span class="detail-text wb-mono">
-              ✗ {{ c.source }} -> {{ c.target }}（{{ c.reason || '检测到冲突' }}）
+              ✗ {{ c.source }} → {{ c.target }}（{{ c.reason || '检测到冲突' }}）
             </span>
             <n-button
               v-if="prHref(c.prNumber)"
@@ -112,7 +113,7 @@
             class="detail-row"
           >
             <span class="detail-text wb-mono">
-              ✗ {{ f.source }} -> {{ f.target }}（{{ f.reason || '未知原因' }}）
+              ✗ {{ f.source }} → {{ f.target }}（{{ f.reason || '未知原因' }}）
             </span>
             <n-button
               v-if="prHref(f.prNumber)"
@@ -154,7 +155,7 @@
             class="detail-row"
           >
             <span class="detail-text wb-mono">
-              ✓ {{ m.source }} -> {{ m.target }}
+              ✓ {{ m.source }} → {{ m.target }}
             </span>
             <n-button
               v-if="prHref(m.prNumber)"
@@ -192,7 +193,7 @@
           >
             <n-text depth="3">
               <span class="wb-mono">
-                {{ n.source }} -> {{ n.target }}（{{ n.reason || '无变更' }}）
+                {{ n.source }} → {{ n.target }}（{{ n.reason || '无变更' }}）
               </span>
             </n-text>
           </div>
@@ -228,9 +229,9 @@
         </summary>
         <div class="detail-content">
           <div class="finish-log-box wb-mono">
-            <n-log
-              :log="logLines.join('\n')"
-              :rows="10"
+            <TerminalLogView
+              :lines="logLines"
+              :max-height="220"
             />
           </div>
         </div>
@@ -274,16 +275,17 @@
  * 用途：批量合并结束后的结果弹窗，按分支展示成功/冲突/失败明细与完整日志。
  */
 import { computed, onUnmounted, ref } from 'vue'
-import type { MergeRunSummary } from '../store/merge'
+import type { MergeLogLine, MergeRunSummary } from '../store/merge'
 import { copyText, openExternal } from '../ipc/bridge'
-import { NButton, NLog, NModal, NSpace, NText } from '../ui/naive'
+import { NButton, NModal, NSpace, NText } from '../ui/naive'
 import AppIcon from './AppIcon.vue'
+import TerminalLogView from './TerminalLogView.vue'
 
 const props = withDefaults(
   defineProps<{
     show: boolean
     summary: MergeRunSummary | null
-    logLines: string[]
+    logLines: Array<string | MergeLogLine>
     modalWidth?: string
     repo?: string
   }>(),
@@ -296,6 +298,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:show', val: boolean): void
   (e: 'retry-failed', pairs: Array<{ source: string; target: string }>): void
+  (e: 'after-leave'): void
 }>()
 
 const finishTitle = computed(() => {
@@ -629,9 +632,10 @@ function close() {
 }
 
 .finish-log-box {
-  padding: 8px 10px;
+  padding: 0;
   border-radius: var(--wb-radius-sm);
   border: 1px solid var(--wb-terminal-border);
   background-color: var(--wb-terminal-bg);
+  overflow: hidden;
 }
 </style>

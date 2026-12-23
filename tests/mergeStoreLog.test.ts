@@ -21,6 +21,7 @@ vi.mock("../src/renderer/ipc/bridge", () => {
         batchMergeLogCallback = null;
       };
     },
+    onBatchMergeProgress: vi.fn(() => () => {}),
     batchMerge: async (payload: any) => {
       const runId = payload?.runId;
       batchMergeLogCallback?.({ runId: "other", text: "should-not-show" });

@@ -151,19 +151,22 @@
     </div>
 
     <div
+      ref="scrollContainerRef"
       aria-label="目标分支列表"
       class="wb-list-scroll"
       :style="scrollStyle"
       tabindex="0"
       @keydown="emit('keydown', $event)"
+      @scroll="onScroll"
     >
       <div class="wb-list-inner">
         <div
           v-if="visibleRows.length"
           class="wb-list-stack"
+          :style="spacerStyle"
         >
           <template
-            v-for="(row, idx) in visibleRows"
+            v-for="(row, idx) in renderedRows"
             :key="row.type === 'separator' ? `sep-${idx}` : row.name"
           >
             <div
@@ -275,6 +278,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useVirtualRows } from '../composables/useVirtualRows'
 import { getBranchTone, type BranchTone } from '../utils/branchMatch'
 import { NButton, NInput, NPopover, NText } from '../ui/naive'
 import AppIcon from './AppIcon.vue'
@@ -293,6 +297,7 @@ type EnrichedTargetRow =
 
 export type TargetBranchColumnExposed = {
   focusFilter: () => void
+  scrollToKey: (key: string) => void
 }
 
 const props = withDefaults(
@@ -329,6 +334,7 @@ const emit = defineEmits<{
 }>()
 
 const filterRef = ref<FilterInputExposed | null>(null)
+const scrollContainerRef = ref<HTMLElement | null>(null)
 const onlySelected = ref(false)
 const corePopOpen = ref(false)
 const coreDraft = ref(props.coreBranches.join(', '))
@@ -451,11 +457,29 @@ const hasVisibleBranch = computed(() =>
   visibleRows.value.some((row) => row.type === 'branch'),
 )
 
+const {
+  visibleSlice: renderedRows,
+  spacerStyle,
+  onScroll,
+  scrollToIndex,
+} = useVirtualRows({
+  rows: visibleRows,
+  containerRef: scrollContainerRef,
+  rowHeight: 34,
+})
+
+function scrollToKey(key: string) {
+  const idx = visibleRows.value.findIndex(
+    (row) => row.type === 'branch' && row.name === key,
+  )
+  if (idx >= 0) scrollToIndex(idx)
+}
+
 function focusFilter() {
   filterRef.value?.focus()
 }
 
-defineExpose<TargetBranchColumnExposed>({ focusFilter })
+defineExpose<TargetBranchColumnExposed>({ focusFilter, scrollToKey })
 </script>
 
 <style scoped>

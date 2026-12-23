@@ -538,18 +538,21 @@ body {
   font-weight: 600;
 }
 
-/* 弹窗毛玻璃遮罩 + 顶部 1px 渐隐流光装饰线 */
+/* 弹窗毛玻璃遮罩 + 顶部 1px 渐隐流光装饰线（dialog 与 card 两种预设保持一致） */
 .n-modal-mask {
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
 }
 
-.n-dialog.n-modal {
+.n-dialog.n-modal,
+.n-card.n-modal {
   position: relative;
   overflow: hidden;
+  border-color: var(--wb-border-strong);
 }
 
-.n-dialog.n-modal::before {
+.n-dialog.n-modal::before,
+.n-card.n-modal::before {
   content: '';
   position: absolute;
   top: 0;
@@ -563,6 +566,7 @@ body {
     transparent 94%
   );
   pointer-events: none;
+  z-index: 2;
 }
 
 /* 克制的分支语义微色 */
@@ -628,12 +632,49 @@ body {
 :root.wb-theme-switching .workbench-page,
 :root.wb-theme-switching .app-header-shell,
 :root.wb-theme-switching .wb-col,
-:root.wb-theme-switching .col-footer,
+:root.wb-theme-switching .wb-col-header,
+:root.wb-theme-switching .wb-col-search,
+:root.wb-theme-switching .wb-col-footer,
 :root.wb-theme-switching .merge-dock {
   transition:
     background-color 220ms var(--wb-ease-out),
     border-color 220ms var(--wb-ease-out),
     color 200ms var(--wb-ease-out) !important;
+}
+
+/* 统一状态脉冲动画（运行态角标/呼吸点） */
+@keyframes wb-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+/* 统一顶栏微角标 */
+.wb-dot-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--wb-bg-elevated);
+  pointer-events: none;
+}
+
+.wb-dot-badge.is-warning {
+  background-color: var(--wb-warning);
+}
+
+.wb-dot-badge.is-danger {
+  background-color: var(--wb-danger);
+}
+
+.wb-dot-badge.is-accent {
+  background-color: var(--wb-accent);
 }
 
 /* 复选框 SVG 一笔勾勒动画 */
@@ -707,9 +748,11 @@ body {
   .is-checked .check-stroke,
   .auth-error-shake,
   .detail-content,
-  .terminal-progress-sheen,
+  .term-progress-sheen,
   .terminal-live-dot,
-  .live-dot.is-running {
+  .live-dot.is-running,
+  .watch-state-dot.is-running,
+  .watch-trigger-btn.is-running {
     animation: none !important;
   }
 }

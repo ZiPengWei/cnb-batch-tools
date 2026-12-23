@@ -6,6 +6,7 @@
     <AppHeader
       v-model:auth-tab="authTab"
       v-model:is-auth-expanded="isAuthExpanded"
+      v-model:shortcut-help-open="isShortcutHelpOpen"
       :close-action="closeAction"
       :close-action-options="closeActionOptions"
       :current-version="currentVersion"
@@ -19,6 +20,7 @@
       :project-count="projects.items.length"
       :projects-loading="projects.loading"
       :release-notes="releaseNotes"
+      :selected-repo="projects.selectedRepo"
       :theme-mode="themeMode"
       :update-checking="updateChecking"
       :update-download-error="updateDownloadError"
@@ -40,7 +42,11 @@
     />
 
     <div class="workbench-body">
-      <main class="workbench-grid triple-row">
+      <main
+        ref="gridRef"
+        class="workbench-grid triple-row"
+        :style="{ gridTemplateColumns }"
+      >
         <RepoColumn
           ref="repoColRef"
           v-model:filter="projects.filter"
@@ -70,13 +76,17 @@
           v-model:filter="sourceFilter"
           :branches="displaySourceBranches"
           :error="projects.sourceBranchesError"
+          :has-pending-sort="hasPendingSort"
           :kbd-active-key="kbd.source"
           :loading="projects.sourceBranchesLoading"
           :selected-branch="projects.selectedSourceBranch"
           :selected-repo="projects.selectedRepo"
           :shortcut="`${modSymbol}2`"
+          :sorting="projects.branchesSorting"
           :step-state="sourceStepState"
           :total-count="projects.sourceBranches.length"
+          @apply-pending-sort="projects.applyPendingSortedBranches()"
+          @interact="projects.setUserInteractingWithBranches($event)"
           @keydown="onListKeydown('source', $event)"
           @refresh="projects.loadAllBranches()"
           @select="onClickSourceBranch"
@@ -104,10 +114,66 @@
           @select-visible="selectVisibleTargets"
           @update:core-branches="merge.setCoreBranches($event)"
         />
+
+        <!-- 三栏列宽拖拽热区（双击恢复默认比例） -->
+        <div
+          aria-label="调整仓库列与源分支列宽度"
+          class="col-splitter"
+          :class="{ 'is-dragging': draggingIndex === 0 }"
+          role="separator"
+          :style="{ left: `${splitterLeftPercent[0]}%` }"
+          title="拖拽调整列宽，双击恢复默认比例"
+          @dblclick="resetRatios"
+          @mousedown="startDrag(0, $event)"
+        />
+        <div
+          aria-label="调整源分支列与目标分支列宽度"
+          class="col-splitter"
+          :class="{ 'is-dragging': draggingIndex === 1 }"
+          role="separator"
+          :style="{ left: `${splitterLeftPercent[1]}%` }"
+          title="拖拽调整列宽，双击恢复默认比例"
+          @dblclick="resetRatios"
+          @mousedown="startDrag(1, $event)"
+        />
+
+        <!-- 未登录时的首屏毛玻璃引导层（底层三栏仍保留以维持结构与无障碍语义） -->
+        <div
+          v-if="!auth.connected"
+          class="unauth-guide-overlay"
+        >
+          <div class="unauth-guide-card">
+            <div class="unauth-guide-title">
+              连接 CNB 后开始批量合并
+            </div>
+            <div class="unauth-guide-steps">
+              <div class="guide-step">
+                <span class="guide-step-num wb-mono">1</span>
+                <span>选择仓库（支持置顶双向同步）</span>
+              </div>
+              <div class="guide-step">
+                <span class="guide-step-num wb-mono">2</span>
+                <span>选择源分支（按最新提交时间智能排序）</span>
+              </div>
+              <div class="guide-step">
+                <span class="guide-step-num wb-mono">3</span>
+                <span>多选目标分支并一键独立合并</span>
+              </div>
+            </div>
+            <n-button
+              :loading="auth.loggingIn"
+              type="primary"
+              @click="onQuickStartLogin"
+            >
+              立即登录 CNB
+            </n-button>
+          </div>
+        </div>
       </main>
 
       <MergeDock
         :is-mac="isMac"
+        :merge-style="merge.mergeStyle"
         :running="merge.running"
         :selected-project-name="projects.selectedProjectName"
         :selected-repo="projects.selectedRepo"
@@ -116,6 +182,7 @@
         @clear-targets="merge.clearTargets()"
         @merge="onClickBatch"
         @remove-target="merge.toggleTarget($event)"
+        @update:merge-style="merge.setMergeStyle($event)"
       />
     </div>
 
@@ -172,7 +239,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useAuthStore } from '../store/auth'
 import { useProjectsStore } from '../store/projects'
 import { useMergeStore, type MergeHistoryEntry } from '../store/merge'
@@ -180,27 +247,22 @@ import { useWatchStore } from '../store/watch'
 import type { AutoMergeEventPayload } from '../../shared/cnb/types'
 import type { ThemeMode } from '../ui/theme'
 import { scoreBranchMatch } from '../utils/branchMatch'
+import { useAppUpdater } from '../composables/useAppUpdater'
+import { useColumnResize } from '../composables/useColumnResize'
+import { useWorkbenchKeyboard } from '../composables/useWorkbenchKeyboard'
 import {
-  checkForUpdate,
-  downloadUpdate,
-  getAppVersion,
+  consumePendingEvents,
   getCloseAction,
   getPlatform,
-  getUpdateDownload,
-  getUpdateStatus,
-  installUpdate,
   onAuthExpired,
   onAutoMergeEvent,
   onBranchesSorted,
-  onUpdateDownloadProgress,
-  onUpdateStatus,
+  onBranchesSorting,
   onWatchOpenResult,
   onWatchRulesUpdated,
   openExternal,
   setCloseAction,
   type CloseAction,
-  type UpdateDownloadState,
-  type UpdateStatus,
 } from '../ipc/bridge'
 import { NButton, NModal, NSpace, NText, useMessage } from '../ui/naive'
 import AppHeader from './AppHeader.vue'
@@ -235,14 +297,83 @@ const message = useMessage()
 const canUseContent = computed(() => auth.connected)
 const sourceFilter = ref('')
 
-// ---------- 过滤输入框聚焦（Ctrl/Cmd+F 按当前焦点列智能聚焦，默认仓库列） ----------
-
+const gridRef = ref<HTMLElement | null>(null)
 const repoColRef = ref<RepoColumnExposed | null>(null)
 const sourceColRef = ref<SourceBranchColumnExposed | null>(null)
 const targetColRef = ref<TargetBranchColumnExposed | null>(null)
 const isConfirmOpen = ref(false)
 const isFinishOpen = ref(false)
 const isWatchModalOpen = ref(false)
+const isShortcutHelpOpen = ref(false)
+const batchMergeFlowDialogRef = ref<BatchMergeFlowDialogExposed | null>(null)
+const isAuthExpanded = ref(true)
+const authTab = ref<'login' | 'token'>('login')
+
+const {
+  draggingIndex,
+  gridTemplateColumns,
+  splitterLeftPercent,
+  startDrag,
+  resetRatios,
+} = useColumnResize(gridRef)
+
+const {
+  currentVersion,
+  latestVersion,
+  hasUpdate,
+  updateChecking,
+  updateError,
+  releaseNotes,
+  updateDownloadPhase,
+  updateDownloadPercent,
+  updateDownloadError,
+  installingUpdate,
+  runCheckUpdate,
+  openReleasePage,
+  startUpdateDownload,
+  installNowUpdate,
+} = useAppUpdater()
+
+const platform = getPlatform()
+const isWindows = platform === 'win32'
+const isMac = platform === 'darwin'
+const modSymbol = computed(() => (isWindows ? 'Ctrl+' : '⌘'))
+
+const hasPendingSort = computed(() =>
+  Boolean(
+    projects.pendingSortedBranches &&
+      projects.pendingSortedBranches.repo === projects.selectedRepo &&
+      projects.pendingSortedBranches.branches.length > 0,
+  ),
+)
+
+const repoStepState = computed<'pending' | 'active' | 'done'>(() =>
+  projects.selectedRepo ? 'done' : 'active',
+)
+const sourceStepState = computed<'pending' | 'active' | 'done'>(() => {
+  if (projects.selectedSourceBranch) return 'done'
+  return projects.selectedRepo ? 'active' : 'pending'
+})
+const targetStepState = computed<'pending' | 'active' | 'done'>(() => {
+  if (merge.selectedTargets.length > 0) return 'done'
+  return projects.selectedSourceBranch ? 'active' : 'pending'
+})
+
+const closeAction = ref<CloseAction>('ask')
+const closeActionOptions: Array<{ label: string; value: CloseAction }> = [
+  { label: '每次询问', value: 'ask' },
+  { label: '最小化到系统托盘', value: 'tray' },
+  { label: '直接退出', value: 'exit' },
+]
+
+async function onChangeCloseAction(v: CloseAction) {
+  closeAction.value = v
+  try {
+    await setCloseAction(v)
+  } catch {
+    /* ignore */
+  }
+}
 
 function openWatchModal() {
   watchStore.clearUnreadFailure()
@@ -260,54 +391,10 @@ function onOpenAutoMergeResult(ev: AutoMergeEventPayload) {
   })
 }
 
-function onKeyDownGlobal(e: KeyboardEvent) {
-  if (!(e.ctrlKey || e.metaKey)) return
-  const key = e.key.toLowerCase()
-  if (key === 'f') {
-    e.preventDefault()
-    const colEl = (document.activeElement as HTMLElement | null)?.closest?.(
-      '[data-col]',
-    )
-    const col = colEl?.getAttribute('data-col')
-    if (col === 'source' && projects.selectedRepo) {
-      sourceColRef.value?.focusFilter()
-    } else if (col === 'target') {
-      targetColRef.value?.focusFilter()
-    } else {
-      repoColRef.value?.focusFilter()
-    }
-    return
-  }
-  if (key === '1') {
-    e.preventDefault()
-    repoColRef.value?.focusFilter()
-    return
-  }
-  if (key === '2' && projects.selectedRepo) {
-    e.preventDefault()
-    sourceColRef.value?.focusFilter()
-    return
-  }
-  if (key === '3') {
-    e.preventDefault()
-    targetColRef.value?.focusFilter()
-    return
-  }
-  if (
-    e.key === 'Enter' &&
-    !isConfirmOpen.value &&
-    !isFinishOpen.value &&
-    !isWatchModalOpen.value &&
-    !merge.running
-  ) {
-    if (
-      projects.selectedRepo &&
-      projects.selectedSourceBranch &&
-      merge.selectedTargets.length > 0
-    ) {
-      e.preventDefault()
-      onClickBatch()
-    }
+function onQuickStartLogin() {
+  isAuthExpanded.value = true
+  if (authTab.value === 'login') {
+    void auth.loginViaWeb()
   }
 }
 
@@ -320,7 +407,6 @@ watch(
   },
 )
 
-// 窗口标题跟随当前上下文，便于多窗口/任务栏识别
 watch(
   [
     () => projects.selectedRepo,
@@ -405,125 +491,17 @@ const displayTargetRows = computed<TargetRow[]>(() => {
   return rows
 })
 
-const batchMergeFlowDialogRef = ref<BatchMergeFlowDialogExposed | null>(null)
-const isAuthExpanded = ref(true)
-const authTab = ref<'login' | 'token'>('login')
-
-// ---------- 应用更新检查与下载安装 ----------
-const currentVersion = ref('')
-const latestVersion = ref('')
-const hasUpdate = ref(false)
-const updateChecking = ref(false)
-const updateError = ref('')
-const releaseNotes = ref('')
-const releaseUrl = ref('https://github.com/ZiPengWei/cnb-batch-tools/releases/latest')
-
-function applyUpdateStatus(s: UpdateStatus | null | undefined) {
-  if (!s) return
-  updateChecking.value = !!s.checking
-  if (s.current) currentVersion.value = s.current
-  if (s.latest) latestVersion.value = s.latest
-  hasUpdate.value = !!s.hasUpdate
-  if (s.releaseUrl) releaseUrl.value = s.releaseUrl
-  if (typeof s.releaseNotes === 'string') releaseNotes.value = s.releaseNotes
-  updateError.value = s.error || ''
-}
-
-async function runCheckUpdate() {
-  if (updateChecking.value) return
-  updateChecking.value = true
-  try {
-    applyUpdateStatus(await checkForUpdate())
-  } catch {
-    updateChecking.value = false
-    updateError.value = '检查更新失败'
-  }
-}
-
-function openReleasePage() {
-  if (!releaseUrl.value) return
-  void openExternal(releaseUrl.value)
-}
-
-const updateDownloadPhase = ref<'idle' | 'downloading' | 'downloaded' | 'error'>('idle')
-const updateDownloadPercent = ref(0)
-const updateDownloadError = ref('')
-const installingUpdate = ref(false)
-
-function applyUpdateDownload(s: UpdateDownloadState | null | undefined) {
-  if (!s) return
-  updateDownloadPhase.value = s.phase
-  updateDownloadPercent.value = s.percent || 0
-  if (s.error) updateDownloadError.value = s.error
-}
-
-async function startUpdateDownload() {
-  if (updateDownloadPhase.value === 'downloading') return
-  updateDownloadError.value = ''
-  try {
-    applyUpdateDownload(await downloadUpdate())
-  } catch {
-    updateDownloadPhase.value = 'error'
-    updateDownloadError.value = '下载更新失败，请前往 Release 页手动下载'
-  }
-}
-
-async function installNowUpdate() {
-  if (installingUpdate.value) return
-  installingUpdate.value = true
-  try {
-    const r = await installUpdate()
-    if (r?.ok) return
-    updateDownloadPhase.value = 'error'
-    updateDownloadError.value = r?.message || '自动安装失败，请按提示手动完成更新'
-  } catch {
-    updateDownloadPhase.value = 'error'
-    updateDownloadError.value = '安装更新失败，请前往 Release 页手动下载'
-  } finally {
-    installingUpdate.value = false
-  }
-}
-
-let offUpdateStatus: (() => void) | null = null
-let offAuthExpired: (() => void) | null = null
-let offBranchesSorted: (() => void) | null = null
-let offUpdateDownload: (() => void) | null = null
-let offWatchRules: (() => void) | null = null
-let offAutoMerge: (() => void) | null = null
-let offWatchOpenResult: (() => void) | null = null
-
-// ---------- 平台检测（macOS 一体化顶栏 / Windows 关闭行为） ----------
-const platform = getPlatform()
-const isWindows = platform === 'win32'
-const isMac = platform === 'darwin'
-const modSymbol = computed(() => (isWindows ? 'Ctrl+' : '⌘'))
-
-const repoStepState = computed<'pending' | 'active' | 'done'>(() =>
-  projects.selectedRepo ? 'done' : 'active',
+const targetRowNames = computed(() =>
+  displayTargetRows.value
+    .filter(
+      (row): row is { type: 'branch'; name: string; isCore: boolean } =>
+        row.type === 'branch',
+    )
+    .filter((row) => row.name !== projects.selectedSourceBranch)
+    .map((row) => row.name),
 )
-const sourceStepState = computed<'pending' | 'active' | 'done'>(() => {
-  if (projects.selectedSourceBranch) return 'done'
-  return projects.selectedRepo ? 'active' : 'pending'
-})
-const targetStepState = computed<'pending' | 'active' | 'done'>(() => {
-  if (merge.selectedTargets.length > 0) return 'done'
-  return projects.selectedSourceBranch ? 'active' : 'pending'
-})
-const closeAction = ref<CloseAction>('ask')
-const closeActionOptions: Array<{ label: string; value: CloseAction }> = [
-  { label: '每次询问', value: 'ask' },
-  { label: '最小化到系统托盘', value: 'tray' },
-  { label: '直接退出', value: 'exit' },
-]
 
-async function onChangeCloseAction(v: CloseAction) {
-  closeAction.value = v
-  try {
-    await setCloseAction(v)
-  } catch {
-    /* ignore */
-  }
-}
+const lastTargetKey = ref('')
 
 function scrollEventTargetIntoView(e: MouseEvent) {
   const el = e.currentTarget as HTMLElement | null
@@ -531,6 +509,13 @@ function scrollEventTargetIntoView(e: MouseEvent) {
   const fn = (el as any).scrollIntoView as undefined | ((options?: any) => void)
   if (typeof fn !== 'function') return
   fn.call(el, { block: 'nearest' })
+}
+
+function chooseSourceWithNotice(name: string) {
+  const removed = projects.chooseSourceBranch(name)
+  if (removed) {
+    message.info(`已自动排除与源分支同名的目标分支「${name}」`)
+  }
 }
 
 function onClickProject(p: { id: string; display: string }, e: MouseEvent) {
@@ -543,21 +528,9 @@ function openRepoInBrowser(p: { id: string }) {
 }
 
 function onClickSourceBranch(name: string, e: MouseEvent) {
-  projects.chooseSourceBranch(name)
+  chooseSourceWithNotice(name)
   scrollEventTargetIntoView(e)
 }
-
-const targetRowNames = computed(() =>
-  displayTargetRows.value
-    .filter(
-      (row): row is { type: 'branch'; name: string; isCore: boolean } =>
-        row.type === 'branch',
-    )
-    .filter((row) => row.name !== projects.selectedSourceBranch)
-    .map((row) => row.name),
-)
-
-const lastTargetKey = ref('')
 
 function onClickTargetRow(name: string, e: MouseEvent) {
   if (e.shiftKey && lastTargetKey.value) {
@@ -575,45 +548,6 @@ function onClickTargetRow(name: string, e: MouseEvent) {
   merge.toggleTarget(name)
   lastTargetKey.value = name
   scrollEventTargetIntoView(e)
-}
-
-// ---------- 键盘流 ----------
-type KbdList = 'repo' | 'source' | 'target'
-
-const kbd = reactive<Record<KbdList, string>>({ repo: '', source: '', target: '' })
-
-function kbdKeys(list: KbdList): string[] {
-  if (list === 'repo') return projects.sortedItems.map((p) => String(p.id))
-  if (list === 'source') return displaySourceBranches.value
-  return targetRowNames.value
-}
-
-function moveKbd(list: KbdList, delta: number) {
-  const keys = kbdKeys(list)
-  if (!keys.length) return
-  const idx = keys.indexOf(kbd[list])
-  const next =
-    idx < 0
-      ? delta > 0
-        ? 0
-        : keys.length - 1
-      : Math.min(keys.length - 1, Math.max(0, idx + delta))
-  kbd[list] = keys[next]
-}
-
-function activateKbd(list: KbdList) {
-  const key = kbd[list]
-  if (!key) return
-  if (list === 'repo') {
-    const p = projects.sortedItems.find((i) => String(i.id) === key)
-    if (p) projects.selectProject({ id: p.id, display: p.display })
-    return
-  }
-  if (list === 'source') {
-    projects.chooseSourceBranch(key)
-    return
-  }
-  merge.toggleTarget(key)
 }
 
 function selectVisibleTargets() {
@@ -685,79 +619,82 @@ async function onApplyHistory(entry: MergeHistoryEntry) {
   }
 }
 
-function onListKeydown(list: KbdList, e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && list === 'target') {
-    e.preventDefault()
-    selectVisibleTargets()
-    return
-  }
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault()
-    moveKbd(list, e.key === 'ArrowDown' ? 1 : -1)
-    return
-  }
-  if (e.key === 'Enter') {
-    const fromInput = e.target instanceof HTMLInputElement
-    if (list === 'target' && !fromInput) return
-    e.preventDefault()
-    const keys = kbdKeys(list)
-    if (!keys.length) return
-    if (!kbd[list] || !keys.includes(kbd[list])) {
-      kbd[list] = keys[0]
+const repoFilterRef = computed(() => projects.filter)
+const repoSortedItemsRef = computed(() => projects.sortedItems)
+const targetFilterRef = computed(() => merge.targetFilter)
+
+const { kbd, onListKeydown, onKeyDownGlobal } = useWorkbenchKeyboard({
+  getRepoKeys: () => projects.sortedItems.map((p) => String(p.id)),
+  getSourceKeys: () => displaySourceBranches.value,
+  getTargetKeys: () => targetRowNames.value,
+  getRepoFilter: () => projects.filter,
+  getSourceFilter: () => sourceFilter.value,
+  getTargetFilter: () => merge.targetFilter,
+  canFocusSource: () => Boolean(projects.selectedRepo),
+  canLaunchMerge: () =>
+    Boolean(
+      projects.selectedRepo &&
+        projects.selectedSourceBranch &&
+        merge.selectedTargets.length > 0,
+    ),
+  isAnyModalOpen: () =>
+    isConfirmOpen.value || isFinishOpen.value || isWatchModalOpen.value,
+  isMergeRunning: () => merge.running,
+  focusRepoFilter: () => repoColRef.value?.focusFilter(),
+  focusSourceFilter: () => sourceColRef.value?.focusFilter(),
+  focusTargetFilter: () => targetColRef.value?.focusFilter(),
+  onSelectRepo: (key) => {
+    const p = projects.sortedItems.find((i) => String(i.id) === key)
+    if (p) projects.selectProject({ id: p.id, display: p.display })
+  },
+  onSelectSource: (key) => chooseSourceWithNotice(key),
+  onToggleTarget: (key) => merge.toggleTarget(key),
+  onTogglePinRepo: (key) => projects.togglePin(key),
+  onSelectAllTargets: selectVisibleTargets,
+  onLaunchMerge: onClickBatch,
+  onToggleShortcutHelp: () => {
+    isShortcutHelpOpen.value = !isShortcutHelpOpen.value
+  },
+  onKbdScrollTo: (list, key) => {
+    if (list === 'repo') repoColRef.value?.scrollToKey(key)
+    else if (list === 'source') sourceColRef.value?.scrollToKey(key)
+    else targetColRef.value?.scrollToKey(key)
+  },
+  watchedDeps: {
+    repoFilter: repoFilterRef,
+    repoItems: repoSortedItemsRef,
+    sourceFilter,
+    sourceItems: displaySourceBranches,
+    targetFilter: targetFilterRef,
+    targetItems: targetRowNames,
+  },
+})
+
+// 自动恢复历史工作现场后将选中仓库与源分支滚动入视口，避免列表停在顶部找不到高亮项
+watch(
+  () => projects.restoredScrollSeq,
+  async () => {
+    await nextTick()
+    if (projects.selectedRepo) {
+      repoColRef.value?.scrollToKey(projects.selectedRepo)
     }
-    activateKbd(list)
-    return
-  }
-  if (e.key === ' ') {
-    e.preventDefault()
-    if (list === 'target') activateKbd(list)
-  }
-}
-
-function syncKbdOnFilter(list: KbdList, query: string) {
-  const keys = kbdKeys(list)
-  if (query.trim()) {
-    kbd[list] = keys[0] || ''
-  } else if (kbd[list] && !keys.includes(kbd[list])) {
-    kbd[list] = ''
-  }
-}
-
-watch(
-  [() => projects.filter, () => projects.sortedItems],
-  ([q]) => syncKbdOnFilter('repo', q),
-)
-
-watch(
-  [sourceFilter, displaySourceBranches],
-  ([q]) => syncKbdOnFilter('source', q),
-)
-
-watch(
-  [() => merge.targetFilter, targetRowNames],
-  ([q]) => syncKbdOnFilter('target', q),
-)
-
-watch(kbd, async () => {
-  await nextTick()
-  const labels: Record<KbdList, string> = {
-    repo: '项目列表',
-    source: '源分支列表',
-    target: '目标分支列表',
-  }
-  for (const list of ['repo', 'source', 'target'] as KbdList[]) {
-    const key = kbd[list]
-    if (!key) continue
+    if (projects.selectedSourceBranch) {
+      sourceColRef.value?.scrollToKey(projects.selectedSourceBranch)
+    }
     try {
-      const el = document.querySelector(
-        `[aria-label="${labels[list]}"] [data-item-key="${CSS.escape(key)}"]`,
+      const repoEl = document.querySelector(
+        '[aria-label="项目列表"] [data-selected="true"]',
       )
-      el?.scrollIntoView({ block: 'nearest' })
+      repoEl?.scrollIntoView({ block: 'center' })
+      const srcEl = document.querySelector(
+        '[aria-label="源分支列表"] [data-selected="true"]',
+      )
+      srcEl?.scrollIntoView({ block: 'center' })
     } catch {
       /* ignore */
     }
-  }
-})
+  },
+)
 
 watch(
   () => auth.connected,
@@ -807,16 +744,23 @@ function onClickBatch() {
   batchMergeFlowDialogRef.value?.openConfirm()
 }
 
+// store 每次整数组替换，无需 deep: true 深度遍历大数组
 watch(
   () => projects.targetBranches,
   (b) => {
     merge.setTargets(b)
   },
-  { deep: true },
 )
 
+let offAuthExpired: (() => void) | null = null
+let offBranchesSorted: (() => void) | null = null
+let offBranchesSorting: (() => void) | null = null
+let offWatchRules: (() => void) | null = null
+let offAutoMerge: (() => void) | null = null
+let offWatchOpenResult: (() => void) | null = null
+
 onMounted(async () => {
-  auth.loadLocal()
+  void auth.loadLocal()
 
   if (isWindows) {
     try {
@@ -826,31 +770,16 @@ onMounted(async () => {
     }
   }
 
-  try {
-    currentVersion.value = await getAppVersion()
-  } catch {
-    /* ignore */
-  }
-  offUpdateStatus = onUpdateStatus(applyUpdateStatus)
-  try {
-    applyUpdateStatus(await getUpdateStatus())
-  } catch {
-    /* ignore */
-  }
-
-  offUpdateDownload = onUpdateDownloadProgress(applyUpdateDownload)
-  try {
-    applyUpdateDownload(await getUpdateDownload())
-  } catch {
-    /* ignore */
-  }
-
   offAuthExpired = onAuthExpired((info) => {
     auth.promptRelogin(info?.message, info?.mode)
   })
 
   offBranchesSorted = onBranchesSorted((payload) => {
     projects.applySortedBranches(payload?.repo || '', payload?.branches || [])
+  })
+
+  offBranchesSorting = onBranchesSorting((payload) => {
+    projects.setBranchesSorting(payload?.repo || '', Boolean(payload?.sorting))
   })
 
   offWatchRules = onWatchRulesUpdated((rules) => {
@@ -881,19 +810,29 @@ onMounted(async () => {
 
   void watchStore.loadRules()
 
+  // 补领关窗驻留期间主进程缓冲的自动合并结果与过期提醒
+  if (typeof consumePendingEvents === 'function') {
+    void consumePendingEvents().then((pending) => {
+      if (pending?.autoMergeEvents?.length) {
+        watchStore.replayPendingEvents(pending.autoMergeEvents)
+      }
+      if (pending?.authExpired) {
+        auth.promptRelogin(pending.authExpired.message, pending.authExpired.mode)
+      }
+    })
+  }
+
   window.addEventListener('keydown', onKeyDownGlobal)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDownGlobal)
-  offUpdateStatus?.()
-  offUpdateStatus = null
   offAuthExpired?.()
   offAuthExpired = null
   offBranchesSorted?.()
   offBranchesSorted = null
-  offUpdateDownload?.()
-  offUpdateDownload = null
+  offBranchesSorting?.()
+  offBranchesSorting = null
   offWatchRules?.()
   offWatchRules = null
   offAutoMerge?.()
@@ -939,8 +878,9 @@ onUnmounted(() => {
   padding: 10px 16px 14px;
 }
 
-/* 一体化无缝三栏工作台：外框圆角 + 内部 1px 发丝分割线，无双重套盒 */
+/* 一体化无缝三栏工作台：外框圆角 + 内部 1px 发丝分割线 + 隐形拖拽手柄 */
 .workbench-grid {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.1fr);
   gap: 1px;
@@ -953,10 +893,111 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+.col-splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  margin-left: -4px;
+  cursor: col-resize;
+  z-index: 6;
+  background: transparent;
+  transition: background-color 140ms var(--wb-ease-out);
+}
+
+.col-splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3.5px;
+  width: 1.5px;
+  background-color: var(--wb-accent);
+  opacity: 0;
+  transition: opacity 140ms var(--wb-ease-out);
+}
+
+.col-splitter:hover::after,
+.col-splitter.is-dragging::after {
+  opacity: 0.72;
+}
+
+.unauth-guide-overlay {
+  position: absolute;
+  inset: 42px 0 0 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background-color: rgba(244, 246, 249, 0.76);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+:root[data-theme='dark'] .unauth-guide-overlay {
+  background-color: rgba(12, 14, 18, 0.74);
+}
+
+.unauth-guide-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: 420px;
+  padding: 24px 28px;
+  border-radius: var(--wb-radius-lg);
+  border: 1px solid var(--wb-border-strong);
+  background-color: var(--wb-bg-elevated);
+  box-shadow: var(--wb-shadow-shell);
+  text-align: center;
+}
+
+.unauth-guide-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wb-text-1);
+}
+
+.unauth-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+
+.guide-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  color: var(--wb-text-2);
+}
+
+.guide-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background-color: var(--wb-accent-soft);
+  border: 1px solid var(--wb-accent-border);
+  color: var(--wb-accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
 @media (max-width: 960px) {
   .workbench-grid {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) !important;
     overflow-y: auto;
+  }
+
+  .col-splitter {
+    display: none;
   }
 
   .workbench-grid > :deep(*) {

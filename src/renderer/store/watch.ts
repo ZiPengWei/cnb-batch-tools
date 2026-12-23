@@ -17,6 +17,36 @@ const isE2E =
   String((import.meta as any).env?.MODE || "").toLowerCase() === "e2e";
 
 const RECENT_EVENTS_CAP = 15;
+const WATCH_EVENTS_STORAGE_KEY = "cnb-watch-events";
+
+function readRecentWatchEvents(): AutoMergeEventPayload[] {
+  try {
+    const raw = localStorage.getItem(WATCH_EVENTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed
+          .filter(
+            (e): e is AutoMergeEventPayload =>
+              Boolean(e && typeof e === "object" && typeof e.ruleId === "string" && typeof e.runId === "string")
+          )
+          .slice(0, RECENT_EVENTS_CAP)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentWatchEvents(events: AutoMergeEventPayload[]) {
+  try {
+    localStorage.setItem(
+      WATCH_EVENTS_STORAGE_KEY,
+      JSON.stringify(events.slice(0, RECENT_EVENTS_CAP))
+    );
+  } catch {
+    /* ignore */
+  }
+}
 
 export type WatchRuleGroupBucket = {
   group: string;
@@ -31,7 +61,7 @@ export const useWatchStore = defineStore("watch", {
     loading: false,
     runningRuleIds: [] as string[],
     hasUnreadFailure: false,
-    recentEvents: [] as AutoMergeEventPayload[],
+    recentEvents: readRecentWatchEvents(),
   }),
   getters: {
     enabledCount(state): number {
@@ -193,6 +223,14 @@ export const useWatchStore = defineStore("watch", {
       this.hasUnreadFailure = false;
     },
 
+    /** 补录关窗驻留期间主进程缓冲的自动合并事件 */
+    replayPendingEvents(events: AutoMergeEventPayload[]) {
+      if (!Array.isArray(events) || !events.length) return;
+      for (const ev of events) {
+        this.handleAutoMergeEvent(ev);
+      }
+    },
+
     handleAutoMergeEvent(ev: AutoMergeEventPayload) {
       if (!ev || !ev.ruleId) return;
       if (ev.phase === "started") {
@@ -207,6 +245,7 @@ export const useWatchStore = defineStore("watch", {
         ev,
         ...this.recentEvents.filter((item) => item.runId !== ev.runId),
       ].slice(0, RECENT_EVENTS_CAP);
+      persistRecentWatchEvents(this.recentEvents);
 
       if (ev.summary) {
         const mergeStore = useMergeStore();

@@ -130,8 +130,8 @@ describe("重开窗口后的恢复链（真实时序）", () => {
     // 仓库列表包含上次仓库（仍有权限）
     vi.mocked(listProjects).mockResolvedValue({
       items: [
-        { id: REPO, display: REPO, search: REPO, pinyinFull: "", pinyinInitials: "" },
-        { id: "org/other", display: "org/other", search: "org/other", pinyinFull: "", pinyinInitials: "" },
+        { id: REPO, display: REPO, search: REPO },
+        { id: "org/other", display: "org/other", search: "org/other" },
       ],
     });
     vi.mocked(listBranches).mockResolvedValue({ branches: BRANCHES.slice() });
@@ -172,7 +172,7 @@ describe("重开窗口后的恢复链（真实时序）", () => {
     );
     vi.mocked(listProjects).mockResolvedValue({
       items: [
-        { id: REPO, display: REPO, search: REPO, pinyinFull: "", pinyinInitials: "" },
+        { id: REPO, display: REPO, search: REPO },
       ],
     });
     vi.mocked(listBranches).mockResolvedValue({ branches: BRANCHES.slice() });
@@ -242,7 +242,7 @@ describe("重开窗口后的恢复链（真实时序）", () => {
 
     vi.mocked(listProjects).mockResolvedValue({
       items: [
-        { id: "orgB/new-repo", display: "orgB/new-repo", search: "orgb/new-repo", pinyinFull: "", pinyinInitials: "" },
+        { id: "orgB/new-repo", display: "orgB/new-repo", search: "orgb/new-repo" },
       ],
     });
 

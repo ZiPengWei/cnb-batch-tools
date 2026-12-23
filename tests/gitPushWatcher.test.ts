@@ -6,6 +6,7 @@ import {
   inspectLocalGitRepo,
   parseCnbRepoFromRemoteUrl,
   parseLastReflogPush,
+  readLastReflogPushFromFile,
   resolveGitDirs,
   shouldTriggerAutoMergeForBranch,
   type WatchNotifyPayload,
@@ -190,6 +191,20 @@ describe("gitPushWatcher 纯函数工具", () => {
       makeReflogLine(shaB, zero, "update by push", 1700000300)
     );
     expect(deleteRes?.isPush).toBe(false);
+  });
+
+  it("readLastReflogPushFromFile 支持大于 64KB reflog 的 O(1) 尾部读取", () => {
+    const dir = createCaseDir("tail-read");
+    const logFile = path.join(dir, "huge.log");
+    const fillerLine = `${makeReflogLine("a".repeat(40), "b".repeat(40), "fetch origin: fast-forward", 1700000000)}\n`;
+    const bigContent = fillerLine.repeat(1200); // > 100KB
+    const finalSha = "f".repeat(40);
+    const lastLine = `${makeReflogLine("b".repeat(40), finalSha, "update by push", 1700000500)}\n`;
+    fs.writeFileSync(logFile, bigContent + lastLine, "utf-8");
+
+    const parsed = readLastReflogPushFromFile(logFile);
+    expect(parsed?.isPush).toBe(true);
+    expect(parsed?.newSha).toBe(finalSha);
   });
 
   it("shouldTriggerAutoMergeForBranch 自动排除保护分支、目标分支自身并支持前缀过滤", () => {

@@ -26,8 +26,6 @@ function mkItem(id: string, pinned = false) {
     id,
     display: id,
     search: id,
-    pinyinFull: "",
-    pinyinInitials: "",
     pinned,
   };
 }

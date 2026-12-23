@@ -281,6 +281,54 @@ export function parseLastReflogPush(content: string): ParsedReflogPush | null {
 }
 
 /**
+ * 以 O(1) 方式从 reflog 文件末尾读取最后一条记录并解析，
+ * 避免大仓库长期积累的数 MB reflog 被整文件同步读入主进程。
+ * 默认先读最后 4KB，若未找到完整末行则倍增重试至 64KB 兜底。
+ */
+export function readLastReflogPushFromFile(
+  filePath: string
+): ParsedReflogPush | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    const size = stat.size;
+    if (size <= 0) return null;
+
+    let readSize = Math.min(size, 4096);
+    const maxReadSize = Math.min(size, 65536);
+
+    for (;;) {
+      const start = size - readSize;
+      const buf = Buffer.allocUnsafe(readSize);
+      const bytesRead = fs.readSync(fd, buf, 0, readSize, start);
+      const chunk = buf.toString("utf-8", 0, bytesRead);
+      const firstNewline = chunk.indexOf("\n");
+      // 若从文件中间开始读，丢弃可能被截断的第一行残片（除非整段只有一行）
+      const trimmedTail =
+        start > 0 && firstNewline >= 0
+          ? chunk.slice(firstNewline + 1)
+          : chunk;
+      const parsed = parseLastReflogPush(trimmedTail);
+      if (parsed) return parsed;
+      if (readSize >= maxReadSize || start === 0) break;
+      readSize = Math.min(maxReadSize, readSize * 2);
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore close error */
+      }
+    }
+  }
+}
+
+/**
  * 判断被 push 的源分支是否应触发自动合并：
  * 1. 自动排除 `main` / `master` 保护分支
  * 2. 自动排除当前规则配置的目标分支自身
@@ -439,9 +487,12 @@ function summarizeMergeResult(
 
 type ActiveWatcher = {
   ruleId: string;
+  remoteName: string;
   remoteLogsDir: string;
   watcher: fs.FSWatcher | null;
   lastSeenSha: Map<string, string>;
+  /** 按分支缓存上次扫描的文件 (mtimeMs, size)，未变化时跳过文件读取 */
+  fileStats: Map<string, { mtimeMs: number; size: number }>;
   scanTimer: ReturnType<typeof setTimeout> | null;
 };
 
@@ -592,6 +643,11 @@ export class GitPushWatchService {
     }
   }
 
+  /** 当前是否有正在执行或排队中的后台自动合并任务 */
+  isBusy(): boolean {
+    return this.isDraining || this.pendingTasks.length > 0;
+  }
+
   /** 释放所有文件监听句柄与定时器 */
   dispose(): void {
     this.disposed = true;
@@ -689,12 +745,13 @@ export class GitPushWatchService {
       return;
     }
 
+    const remoteName = rule.remoteName || "origin";
     const remoteLogsDir = path.join(
       dirs.commonDir,
       "logs",
       "refs",
       "remotes",
-      rule.remoteName || "origin"
+      remoteName
     );
     const existing = this.activeWatchers.get(rule.id);
     if (existing && existing.remoteLogsDir === remoteLogsDir) {
@@ -704,23 +761,34 @@ export class GitPushWatchService {
     // 路径或 remote 变了，重建 watcher 与基线
     this.teardownWatcher(rule.id);
 
-    const lastSeenSha = this.buildBaselineSnapshot(remoteLogsDir);
-    const watchTarget = fs.existsSync(path.join(dirs.commonDir, "logs"))
-      ? path.join(dirs.commonDir, "logs")
-      : dirs.commonDir;
+    const { lastSeenSha, fileStats } = this.buildBaselineSnapshot(remoteLogsDir);
+    const logsDir = path.join(dirs.commonDir, "logs");
+    const watchTarget = fs.existsSync(logsDir) ? logsDir : dirs.commonDir;
 
     let watcher: fs.FSWatcher | null = null;
+    const normalizedRemote = remoteName.toLowerCase();
     const onFsEvent = (_eventType: string, filename: string | Buffer | null) => {
       if (this.disposed) return;
-      const nameStr = filename ? String(filename) : "";
-      // 若监听的是 commonDir 根，过滤掉明显不相关的索引/对象改动
-      if (
-        watchTarget === dirs.commonDir &&
-        nameStr &&
-        !nameStr.includes("logs") &&
-        !nameStr.includes("remotes")
-      ) {
-        return;
+      const nameStr = filename ? String(filename).replace(/\\/g, "/").toLowerCase() : "";
+      // 精准过滤：日常 commit / checkout / HEAD 变动不触发扫描
+      if (nameStr) {
+        if (watchTarget === logsDir) {
+          if (
+            !nameStr.includes("remotes") &&
+            !nameStr.includes(normalizedRemote)
+          ) {
+            return;
+          }
+          // 若明确带有 remotes/ 前缀但不是目标 remote，直接跳过
+          if (
+            nameStr.includes("remotes/") &&
+            !nameStr.includes(`remotes/${normalizedRemote}`)
+          ) {
+            return;
+          }
+        } else if (!nameStr.includes("logs") && !nameStr.includes("remotes")) {
+          return;
+        }
       }
       this.scheduleScan(rule.id);
     };
@@ -742,9 +810,11 @@ export class GitPushWatchService {
 
     this.activeWatchers.set(rule.id, {
       ruleId: rule.id,
+      remoteName,
       remoteLogsDir,
       watcher,
       lastSeenSha,
+      fileStats,
       scanTimer: null,
     });
   }
@@ -775,23 +845,28 @@ export class GitPushWatchService {
     this.pendingTasks = this.pendingTasks.filter((t) => t.ruleId !== ruleId);
   }
 
-  private buildBaselineSnapshot(remoteLogsDir: string): Map<string, string> {
-    const map = new Map<string, string>();
-    if (!fs.existsSync(remoteLogsDir)) return map;
+  private buildBaselineSnapshot(remoteLogsDir: string): {
+    lastSeenSha: Map<string, string>;
+    fileStats: Map<string, { mtimeMs: number; size: number }>;
+  } {
+    const lastSeenSha = new Map<string, string>();
+    const fileStats = new Map<string, { mtimeMs: number; size: number }>();
+    if (!fs.existsSync(remoteLogsDir)) return { lastSeenSha, fileStats };
     const files = collectRelativeFiles(remoteLogsDir);
     for (const branch of files) {
       const fullPath = path.join(remoteLogsDir, ...branch.split("/"));
       try {
-        const content = fs.readFileSync(fullPath, "utf-8");
-        const parsed = parseLastReflogPush(content);
+        const stat = fs.statSync(fullPath);
+        fileStats.set(branch, { mtimeMs: stat.mtimeMs, size: stat.size });
+        const parsed = readLastReflogPushFromFile(fullPath);
         if (parsed?.newSha) {
-          map.set(branch, parsed.newSha);
+          lastSeenSha.set(branch, parsed.newSha);
         }
       } catch {
         // ignore unreadable file
       }
     }
-    return map;
+    return { lastSeenSha, fileStats };
   }
 
   private scheduleScan(ruleId: string): void {
@@ -816,14 +891,23 @@ export class GitPushWatchService {
 
     for (const branch of files) {
       const fullPath = path.join(active.remoteLogsDir, ...branch.split("/"));
-      let content = "";
+      let stat: fs.Stats;
       try {
-        content = fs.readFileSync(fullPath, "utf-8");
+        stat = fs.statSync(fullPath);
       } catch {
         continue;
       }
+      const prevStat = active.fileStats.get(branch);
+      if (
+        prevStat &&
+        prevStat.mtimeMs === stat.mtimeMs &&
+        prevStat.size === stat.size
+      ) {
+        continue;
+      }
+      active.fileStats.set(branch, { mtimeMs: stat.mtimeMs, size: stat.size });
 
-      const parsed = parseLastReflogPush(content);
+      const parsed = readLastReflogPushFromFile(fullPath);
       if (!parsed) continue;
 
       const prevSha = active.lastSeenSha.get(branch);

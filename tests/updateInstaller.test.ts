@@ -262,7 +262,12 @@ describe("replaceMacApp（macOS 替换流程，纯 fs）", () => {
     expect(spawnMock).toHaveBeenCalledTimes(1);
     const [cmd, args] = spawnMock.mock.calls[0] as [string, string[]];
     expect(cmd).toBe("/bin/sh");
-    expect(args.join(" ")).toContain(`/usr/bin/open "${path.join(bundleDir, MAC_APP_NAME)}"`);
+    expect(args).toEqual([
+      "-c",
+      'sleep 1; /usr/bin/open "$1"',
+      "_",
+      path.join(bundleDir, MAC_APP_NAME),
+    ]);
   });
 
   it("卷内未找到应用时抛错，旧版不受影响", () => {

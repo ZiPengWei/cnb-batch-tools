@@ -14,7 +14,8 @@
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint . --ext .js,.ts,.vue --report-unused-disable-directives",
     "lint:fix": "eslint . --ext .js,.ts,.vue --report-unused-disable-directives --fix",
-    "check": "pnpm run typecheck && pnpm run test"
+    "check": "pnpm run typecheck && pnpm run test",
+    "verify": "pnpm run typecheck && pnpm run lint && pnpm run test"
   },
   "dependencies": {
     "axios": "^1.13.2",

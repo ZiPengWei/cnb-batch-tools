@@ -577,6 +577,77 @@ describe("MergeService.runBatchMerge（每个目标分支独立处理）", () =>
     expect(client.closePull).toHaveBeenCalledWith(REPO, "121");
     expect(res.noop[0].reason).toContain("手动停止");
   });
+
+  it("concurrency=2 并发执行互不干扰目标并按原始顺序输出 + 推送结构化 onProgress", async () => {
+    vi.useFakeTimers();
+    const client = createClientMock();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    client.createPull.mockImplementation(async (_repo: string, _s: string, t: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 20));
+      inFlight -= 1;
+      return { number: t === "dev" ? "201" : t === "test" ? "202" : "203" };
+    });
+    client.getPull.mockResolvedValue({
+      state: "open",
+      mergeable_state: "mergeable",
+    });
+    client.mergePull.mockResolvedValue({ merged: true, message: "ok" });
+
+    const progressEvents: any[] = [];
+    const service = new MergeService(client as any);
+    const p = service.runBatchMerge(
+      REPO,
+      [
+        { source: "feat", target: "dev" },
+        { source: "feat", target: "test" },
+        { source: "feat", target: "gray" },
+      ],
+      {
+        concurrency: 2,
+        onProgress: (ev) => progressEvents.push(ev),
+      }
+    );
+    await vi.runAllTimersAsync();
+    const res = await p;
+    vi.useRealTimers();
+
+    expect(maxInFlight).toBe(2);
+    expect(res.ok).toBe(true);
+    expect(res.merged.map((m) => m.target)).toEqual(["dev", "test", "gray"]);
+    expect(progressEvents.some((e) => e.target === "dev" && e.status === "running")).toBe(true);
+    expect(progressEvents.some((e) => e.target === "gray" && e.status === "merged")).toBe(true);
+  });
+
+  it("MergeService 对同一仓库自动排队串行执行不同批次", async () => {
+    const client = createClientMock();
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    client.compareBranches
+      .mockImplementationOnce(async () => {
+        order.push("batch1-start");
+        await new Promise<void>((r) => {
+          releaseFirst = r;
+        });
+        order.push("batch1-end");
+        return { totalCommits: 0 };
+      })
+      .mockImplementationOnce(async () => {
+        order.push("batch2-start");
+        return { totalCommits: 0 };
+      });
+
+    const service = new MergeService(client as any);
+    const p1 = service.runBatchMerge(REPO, [{ source: "a", target: "dev" }]);
+    const p2 = service.runBatchMerge(REPO, [{ source: "b", target: "test" }]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(order).toEqual(["batch1-start"]);
+    releaseFirst();
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["batch1-start", "batch1-end", "batch2-start"]);
+  });
 });
 
 describe("CnbClient", () => {
@@ -666,6 +737,40 @@ describe("CnbClient", () => {
       state: "open",
       base_ref: "main",
     });
+  });
+
+  it("testWebCookie 携带 _authVerify 标记防止登录窗临时 401 误触发过期探测", async () => {
+    const axiosMod: any = await import("axios");
+    const get = vi.fn().mockResolvedValue({ status: 200, data: { username: "u" } });
+    (axiosMod.default.create as any).mockReturnValueOnce(axiosInstanceMock({ get }));
+
+    const { CnbClient } = await import("../src/main/services/cnbClient");
+    const client = new CnbClient("https://api.cnb.cool");
+    await client.testWebCookie("sid=123");
+
+    expect(get.mock.calls[0][1]).toMatchObject({
+      headers: { Cookie: "sid=123" },
+      _authVerify: true,
+    });
+  });
+
+  it("compareBranches 命中 15s 短期缓存，mergePull 成功后自动失效", async () => {
+    const axiosMod: any = await import("axios");
+    const get = vi.fn().mockResolvedValue({ status: 200, data: { total_commits: 3 } });
+    const put = vi.fn().mockResolvedValue({ status: 200, data: { merged: true, sha: "abc" } });
+    (axiosMod.default.create as any).mockReturnValueOnce(axiosInstanceMock({ get, put }));
+
+    const { CnbClient } = await import("../src/main/services/cnbClient");
+    const client = new CnbClient("https://api.cnb.cool", "t");
+    const r1 = await client.compareBranches("org/repo", "dev", "feat");
+    const r2 = await client.compareBranches("org/repo", "dev", "feat");
+    expect(r1).toEqual({ totalCommits: 3 });
+    expect(r2).toEqual({ totalCommits: 3 });
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await client.mergePull("org/repo", "9");
+    await client.compareBranches("org/repo", "dev", "feat");
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });
 

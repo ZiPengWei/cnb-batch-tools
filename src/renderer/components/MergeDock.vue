@@ -51,6 +51,7 @@
           name="dock-chip"
           tag="div"
           :title="selectedTargets.join('、')"
+          @before-leave="onChipBeforeLeave"
         >
           <span
             v-for="t in previewTargets"
@@ -145,6 +146,23 @@
     </div>
 
     <div class="dock-cta">
+      <button
+        class="style-pill wb-mono"
+        :class="{ 'is-non-default': mergeStyle !== 'merge' }"
+        :title="`当前合并方式：${mergeStyleFullLabel}（点击切换 Merge / Squash / Rebase）`"
+        type="button"
+        @click="cycleMergeStyle"
+      >
+        <Transition
+          mode="out-in"
+          name="wb-style-swap"
+        >
+          <span
+            :key="mergeStyleShortLabel"
+            class="style-pill-label"
+          >{{ mergeStyleShortLabel }}</span>
+        </Transition>
+      </button>
       <span
         v-if="selectedTargets.length"
         class="dock-count wb-tabular"
@@ -177,6 +195,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { MergeStyle } from '../store/merge'
 import { NButton, NPopover } from '../ui/naive'
 import AppIcon from './AppIcon.vue'
 
@@ -188,9 +207,11 @@ const props = withDefaults(
     selectedTargets: string[]
     running: boolean
     isMac?: boolean
+    mergeStyle?: MergeStyle
   }>(),
   {
     isMac: false,
+    mergeStyle: 'merge',
   },
 )
 
@@ -198,7 +219,34 @@ const emit = defineEmits<{
   (e: 'merge'): void
   (e: 'remove-target', name: string): void
   (e: 'clear-targets'): void
+  (e: 'update:mergeStyle', style: MergeStyle): void
 }>()
+
+const mergeStyleShortLabel = computed(() => {
+  if (props.mergeStyle === 'squash') return 'Squash'
+  if (props.mergeStyle === 'rebase') return 'Rebase'
+  return 'Merge'
+})
+
+const mergeStyleFullLabel = computed(() => {
+  if (props.mergeStyle === 'squash') return '压缩合并 (Squash)'
+  if (props.mergeStyle === 'rebase') return '变基合并 (Rebase)'
+  return '普通合并 (Merge)'
+})
+
+function cycleMergeStyle() {
+  const order: MergeStyle[] = ['merge', 'squash', 'rebase']
+  const idx = order.indexOf(props.mergeStyle)
+  emit('update:mergeStyle', order[(idx + 1) % order.length])
+}
+
+/** 离开前锁定胶囊原位坐标，防止移除非首位胶囊时闪跳到左侧覆盖其他胶囊 */
+function onChipBeforeLeave(el: Element) {
+  if (!(el instanceof HTMLElement)) return
+  el.style.left = `${el.offsetLeft}px`
+  el.style.top = `${el.offsetTop}px`
+  el.style.width = `${el.offsetWidth}px`
+}
 
 const mergeShortcutLabel = computed(() =>
   props.isMac ? '⌘Enter' : 'Ctrl+Enter',
@@ -520,6 +568,73 @@ const mergeButtonText = computed(() => {
   font-size: 12px;
   color: var(--wb-text-3);
   white-space: nowrap;
+}
+
+.style-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--wb-border);
+  background-color: var(--wb-bg-sunken);
+  color: var(--wb-text-3);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color var(--wb-transition),
+    background-color var(--wb-transition),
+    color var(--wb-transition),
+    transform 120ms var(--wb-ease-out);
+}
+
+.style-pill:hover {
+  border-color: var(--wb-accent-border);
+  color: var(--wb-text-1);
+}
+
+.style-pill:active {
+  transform: scale(0.96);
+}
+
+.style-pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--wb-accent-ring);
+}
+
+.style-pill.is-non-default {
+  border-color: var(--wb-warning-border);
+  background-color: var(--wb-warning-soft);
+  color: var(--wb-warning);
+  font-weight: 600;
+}
+
+.style-pill-label {
+  display: inline-block;
+}
+
+.wb-style-swap-enter-active {
+  transition:
+    opacity 130ms var(--wb-ease-out),
+    transform 130ms var(--wb-ease-out);
+}
+
+.wb-style-swap-leave-active {
+  transition:
+    opacity 90ms var(--wb-ease-out),
+    transform 90ms var(--wb-ease-out);
+}
+
+.wb-style-swap-enter-from {
+  opacity: 0;
+  transform: translateY(3px) scale(0.95);
+}
+
+.wb-style-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-3px) scale(0.95);
 }
 
 .cta-btn-wrap {

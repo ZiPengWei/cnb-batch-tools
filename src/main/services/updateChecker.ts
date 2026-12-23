@@ -2,8 +2,8 @@ import axios from "axios";
 
 /**
  * 应用更新检查（基于 GitHub Release）：
- * 主进程启动后自动 + 定时检查，结果推送给渲染层做角标/弹层提示。
- * 不做自动下载与强制更新，用户自行前往 Release 页下载。
+ * 主进程启动后自动 + 定时检查，结果推送给渲染层做角标/弹层提示；
+ * 仅提示、不强制更新，用户可选择在应用内下载安装或前往 Release 页手动下载。
  */
 
 export const GITHUB_REPO = "ZiPengWei/cnb-batch-tools";

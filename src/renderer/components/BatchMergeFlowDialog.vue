@@ -4,13 +4,15 @@
     v-model:show="showConfirm"
     :cancelling="merge.cancelling"
     :history="merge.history"
-    :log-lines="mergeLogLines"
+    :log-lines="merge.logLines"
     :merge-style="merge.mergeStyle"
     :repo="projects.selectedRepo"
     :run="merge.run"
     :source-branches="projects.selectedSourceBranch ? [projects.selectedSourceBranch] : []"
     :target-branches="merge.selectedTargets"
     :target-count="merge.selectedTargets.length"
+    :target-progress="merge.targetProgress"
+    @after-leave="onConfirmAfterLeave"
     @cancel-run="merge.cancel()"
     @remove-target="onRemoveTarget"
     @run-finish="onMergeFinished"
@@ -22,6 +24,7 @@
     :log-lines="effectiveFinishLogs"
     :repo="effectiveFinishRepo"
     :summary="finishSummary"
+    @after-leave="onFinishAfterLeave"
     @retry-failed="onRetryFailed"
   />
 </template>
@@ -35,8 +38,8 @@
  * - confirm-open/confirm-close: 确认弹窗显隐变更
  * - finish-open/finish-close: 结果弹窗显隐变更
  */
-import { computed, ref, watch } from 'vue'
-import type { MergeRunSummary } from '../store/merge'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import type { MergeLogLine, MergeRunSummary } from '../store/merge'
 import { useMergeStore } from '../store/merge'
 import { useProjectsStore } from '../store/projects'
 import BatchMergeConfirmDialog, { type BatchMergeConfirmDialogExposed } from './BatchMergeConfirmDialog.vue'
@@ -63,23 +66,63 @@ const emit = defineEmits<{
 const projects = useProjectsStore()
 const merge = useMergeStore()
 
-const mergeLogLines = computed(() => merge.logLines.map((l) => l.text))
-
 const showConfirm = ref(false)
 const showFinish = ref(false)
 const finishSummary = ref<MergeRunSummary | null>(null)
 const finishRepoOverride = ref<string | null>(null)
-const finishLogsOverride = ref<string[] | null>(null)
+const finishLogsOverride = ref<Array<string | MergeLogLine> | null>(null)
 const confirmRef = ref<BatchMergeConfirmDialogExposed | null>(null)
+const pendingOpenFinish = ref(false)
+const pendingOpenConfirm = ref(false)
+let transitionFallbackTimer: ReturnType<typeof setTimeout> | null = null
+const MODAL_LEAVE_FALLBACK_MS = 420
+
+function clearTransitionPending() {
+  pendingOpenFinish.value = false
+  pendingOpenConfirm.value = false
+  if (transitionFallbackTimer) {
+    clearTimeout(transitionFallbackTimer)
+    transitionFallbackTimer = null
+  }
+}
+
+function scheduleTransitionFallback(fn: () => void) {
+  if (transitionFallbackTimer) clearTimeout(transitionFallbackTimer)
+  transitionFallbackTimer = setTimeout(() => {
+    transitionFallbackTimer = null
+    fn()
+  }, MODAL_LEAVE_FALLBACK_MS)
+}
+
+function revealPendingFinish() {
+  if (!pendingOpenFinish.value) return
+  clearTransitionPending()
+  showFinish.value = true
+}
+
+function revealPendingConfirm() {
+  if (!pendingOpenConfirm.value) return
+  clearTransitionPending()
+  showConfirm.value = true
+}
+
+function onConfirmAfterLeave() {
+  revealPendingFinish()
+}
+
+function onFinishAfterLeave() {
+  revealPendingConfirm()
+}
 
 const effectiveFinishRepo = computed(
   () => finishRepoOverride.value ?? projects.selectedRepo,
 )
 const effectiveFinishLogs = computed(
-  () => finishLogsOverride.value ?? mergeLogLines.value,
+  () => finishLogsOverride.value ?? merge.logLines,
 )
 
 function openConfirm() {
+  clearTransitionPending()
   finishSummary.value = null
   finishRepoOverride.value = null
   finishLogsOverride.value = null
@@ -92,6 +135,7 @@ function openExternalResult(payload: {
   summary: MergeRunSummary
   logLines?: string[]
 }) {
+  clearTransitionPending()
   showConfirm.value = false
   finishRepoOverride.value = payload.repo
   finishLogsOverride.value = payload.logLines ? [...payload.logLines] : []
@@ -104,6 +148,7 @@ async function confirmRun() {
 }
 
 function closeAll() {
+  clearTransitionPending()
   showConfirm.value = false
   showFinish.value = false
   finishSummary.value = null
@@ -113,10 +158,20 @@ function closeAll() {
 }
 
 function onMergeFinished(summary: MergeRunSummary | null) {
+  clearTransitionPending()
   finishRepoOverride.value = null
   finishLogsOverride.value = null
   finishSummary.value = summary
-  showFinish.value = true
+  // 若确认弹窗刚刚请求关闭，等其退场动画结束（或兜底 260ms）后再弹结果弹窗，消除双弹窗交叠
+  if (!showConfirm.value) {
+    // showConfirm 已被 v-model 置为 false，但 DOM 退场动画仍在进行，通过 pending + after-leave 顺序衔接
+    pendingOpenFinish.value = true
+    scheduleTransitionFallback(revealPendingFinish)
+    return
+  }
+  showConfirm.value = false
+  pendingOpenFinish.value = true
+  scheduleTransitionFallback(revealPendingFinish)
 }
 
 /** 确认弹窗里直接移除误选的目标分支（就地修正，无需回到列表重选） */
@@ -126,11 +181,12 @@ function onRemoveTarget(name: string) {
 
 /**
  * 仅重试失败：把冲突/失败分支对的目标分支（去重、过滤已不存在的）
- * 回填为当前选择，关闭结果弹窗并回到确认弹窗重跑（用户再次确认，防误操作）。
+ * 回填为当前选择，关闭结果弹窗并等其退场后再回到确认弹窗重跑（防双弹窗叠影）。
  * 若结果来自其他仓库的后台自动合并，先切换到对应仓库并选中原源分支。
  */
 async function onRetryFailed(pairs: Array<{ source: string; target: string }>) {
   if (!pairs.length) return
+  clearTransitionPending()
   const targetRepo = finishRepoOverride.value
   if (targetRepo && targetRepo !== projects.selectedRepo) {
     const matched = projects.items.find((i) => i.id === targetRepo)
@@ -149,8 +205,21 @@ async function onRetryFailed(pairs: Array<{ source: string; target: string }>) {
   )
   if (!targets.length) return
   merge.setSelectedTargets(targets)
-  openConfirm()
+  finishSummary.value = null
+  finishRepoOverride.value = null
+  finishLogsOverride.value = null
+  if (showFinish.value) {
+    showFinish.value = false
+    pendingOpenConfirm.value = true
+    scheduleTransitionFallback(revealPendingConfirm)
+  } else {
+    showConfirm.value = true
+  }
 }
+
+onUnmounted(() => {
+  clearTransitionPending()
+})
 
 watch(
   () => showConfirm.value,

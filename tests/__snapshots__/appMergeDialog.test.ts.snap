@@ -3,20 +3,15 @@
 exports[`组件快照 > App 初始渲染快照 1`] = `
 "<div class="n-config-provider">
   <!---->
-  <!--teleport start-->
-  <!--teleport end-->
   <div data-v-ee14a773="" class="app-root workbench-page">
     <header data-v-3978ac42="" data-v-ee14a773="" class="app-header-shell">
       <div data-v-3978ac42="" class="header-bar">
         <div data-v-3978ac42="" class="header-brand">
           <div data-v-3978ac42="" class="brand-logo-wrap"><img data-v-3978ac42="" alt="CNB Tools" class="brand-logo" src="/icon.png"></div>
           <div data-v-3978ac42="" class="brand-meta"><span data-v-3978ac42="" class="brand-name">CNB Merge</span>
-            <!---->
-            <div data-v-3978ac42="" class="n-badge n-badge--dot" style="--n-font-size: 12px; --n-font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif; --n-color: #E11D48; --n-ripple-color: #E11D48; --n-bezier: cubic-bezier(.4, 0, .2, 1); --n-ripple-bezier: cubic-bezier(0, 0, .2, 1);"><button data-v-3978ac42="" class="version-pill wb-mono no-drag" type="button"> v1.0.0</button>
-              <transition-stub name="fade-in-scale-up-transition" appear="false" persisted="false" css="true">
-                <!---->
-              </transition-stub>
-            </div>
+            <!----><button data-v-e34d50b4="" class="version-pill wb-mono no-drag" type="button"><span data-v-e34d50b4="">v1.0.0</span>
+              <!--v-if-->
+            </button>
             <!---->
           </div>
         </div>
@@ -34,7 +29,19 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
             <!--v-if-->
             <!--v-if-->
           </button>
-          <!----><button data-v-3978ac42="" aria-label="最近合并历史" class="header-icon-btn" title="最近合并历史" type="button"><svg data-v-5ede0785="" data-v-3978ac42="" aria-hidden="true" class="app-icon" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="15">
+          <!----><button data-v-8a278cd9="" aria-label="快捷键速查" class="header-icon-btn" title="快捷键速查 (⌘/)" type="button"><svg data-v-5ede0785="" data-v-8a278cd9="" aria-hidden="true" class="app-icon" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="15">
+              <rect height="14" rx="2" width="20" x="2" y="5" data-v-5ede0785=""></rect>
+              <path d="M6 9h.01" data-v-5ede0785=""></path>
+              <path d="M10 9h.01" data-v-5ede0785=""></path>
+              <path d="M14 9h.01" data-v-5ede0785=""></path>
+              <path d="M18 9h.01" data-v-5ede0785=""></path>
+              <path d="M8 13h.01" data-v-5ede0785=""></path>
+              <path d="M12 13h.01" data-v-5ede0785=""></path>
+              <path d="M16 13h.01" data-v-5ede0785=""></path>
+              <path d="M7 16h10" data-v-5ede0785=""></path>
+            </svg></button>
+          <!---->
+          <!----><button data-v-736e9dca="" aria-label="最近合并历史" class="header-icon-btn" title="最近合并历史" type="button"><svg data-v-5ede0785="" data-v-736e9dca="" aria-hidden="true" class="app-icon" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="15">
               <path data-v-5ede0785="" d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
               <path data-v-5ede0785="" d="M3 3v5h5"></path>
               <path data-v-5ede0785="" d="M12 7v5l4 2"></path>
@@ -54,12 +61,12 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
           </button>
         </div>
       </div>
-      <transition-stub data-v-3978ac42="" name="fade-in-height-expand-transition" appear="false" persisted="false" css="true">
+      <transition-stub data-v-281cdbb1="" data-v-3978ac42="" name="fade-in-height-expand-transition" appear="false" persisted="false" css="true">
         <!---->
       </transition-stub>
     </header>
     <div data-v-ee14a773="" class="workbench-body">
-      <main data-v-ee14a773="" class="workbench-grid triple-row">
+      <main data-v-ee14a773="" class="workbench-grid triple-row" style="grid-template-columns: minmax(200px, 1.2fr) minmax(180px, 1fr) minmax(200px, 1.1fr);">
         <section data-v-6a11fe96="" data-v-ee14a773="" class="wb-col" data-col="repo">
           <div data-v-6a11fe96="" class="wb-col-header">
             <div data-v-6a11fe96="" class="wb-col-heading"><span data-v-6a11fe96="" class="wb-col-step wb-mono is-done">1.</span> <span data-v-6a11fe96="" class="wb-col-title">选择仓库</span><span data-v-6a11fe96="" class="wb-col-count wb-mono">0</span></div>
@@ -122,7 +129,9 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
         </section>
         <section data-v-bce09f20="" data-v-ee14a773="" class="wb-col" data-col="source">
           <div data-v-bce09f20="" class="wb-col-header">
-            <div data-v-bce09f20="" class="wb-col-heading"><span data-v-bce09f20="" class="wb-col-step wb-mono is-done">2.</span> <span data-v-bce09f20="" class="wb-col-title">选择源分支</span><span data-v-bce09f20="" class="wb-col-count wb-mono">1</span></div><button data-v-bce09f20="" class="wb-col-action-btn" type="button"><svg data-v-5ede0785="" data-v-bce09f20="" aria-hidden="true" class="app-icon" fill="none" height="12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="12">
+            <div data-v-bce09f20="" class="wb-col-heading"><span data-v-bce09f20="" class="wb-col-step wb-mono is-done">2.</span> <span data-v-bce09f20="" class="wb-col-title">选择源分支</span><span data-v-bce09f20="" class="wb-col-count wb-mono">1</span>
+              <!--v-if-->
+            </div><button data-v-bce09f20="" class="wb-col-action-btn" type="button"><svg data-v-5ede0785="" data-v-bce09f20="" aria-hidden="true" class="app-icon" fill="none" height="12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="12">
                 <path data-v-5ede0785="" d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
                 <path data-v-5ede0785="" d="M3 3v5h5"></path>
                 <path data-v-5ede0785="" d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
@@ -160,6 +169,7 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
               </div>
             </div>
           </div>
+          <!--v-if-->
           <div data-v-bce09f20="" aria-label="源分支列表" class="wb-list-scroll" style="overflow-y: auto;" tabindex="0">
             <div data-v-bce09f20="" class="wb-list-inner">
               <div data-v-bce09f20="" class="wb-list-stack"><button data-v-bce09f20="" class="wb-row branch-row" data-item-key="feat" data-selected="true" title="feat" type="button"><svg data-v-5ede0785="" data-v-bce09f20="" aria-hidden="true" class="app-icon branch-icon is-selected" fill="none" height="13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="13">
@@ -235,7 +245,10 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
             </div>
           </div>
           <div data-v-e0597b77="" class="wb-col-footer"><span data-v-e0597b77="" class="wb-col-footer-text wb-tabular"> 已选: 1 个 </span><span data-v-e0597b77="" class="wb-col-footer-hint wb-mono">⇧ 连选 · Space</span></div>
-        </section>
+        </section><!-- 三栏列宽拖拽热区（双击恢复默认比例） -->
+        <div data-v-ee14a773="" aria-label="调整仓库列与源分支列宽度" class="col-splitter" role="separator" style="left: 36.364%;" title="拖拽调整列宽，双击恢复默认比例"></div>
+        <div data-v-ee14a773="" aria-label="调整源分支列与目标分支列宽度" class="col-splitter" role="separator" style="left: 66.667%;" title="拖拽调整列宽，双击恢复默认比例"></div><!-- 未登录时的首屏毛玻璃引导层（底层三栏仍保留以维持结构与无障碍语义） -->
+        <!--v-if-->
       </main>
       <footer data-v-797185e8="" data-v-ee14a773="" class="merge-dock action-bar is-ready">
         <div data-v-797185e8="" class="dock-flow">
@@ -251,7 +264,9 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
             </transition-group-stub>
           </div>
         </div>
-        <div data-v-797185e8="" class="dock-cta"><span data-v-797185e8="" class="dock-count wb-tabular"> 共 1 个目标 </span>
+        <div data-v-797185e8="" class="dock-cta"><button data-v-797185e8="" class="style-pill wb-mono" title="当前合并方式：普通合并 (Merge)（点击切换 Merge / Squash / Rebase）" type="button">
+            <transition-stub data-v-797185e8="" mode="out-in" name="wb-style-swap" appear="false" persisted="false" css="true"><span data-v-797185e8="" class="style-pill-label">Merge</span></transition-stub>
+          </button><span data-v-797185e8="" class="dock-count wb-tabular"> 共 1 个目标 </span>
           <div data-v-797185e8="" class="cta-btn-wrap is-glow" title="发起批量合并 (Ctrl+Enter)"><button data-v-797185e8="" class="n-button n-button--primary-type n-button--medium-type" tabindex="0" type="button" style="--n-bezier: cubic-bezier(.4, 0, .2, 1); --n-bezier-ease-out: cubic-bezier(0, 0, .2, 1); --n-ripple-duration: .6s; --n-opacity-disabled: 0.5; --n-wave-opacity: 0.6; --n-font-weight: 500; --n-color: #0284C7; --n-color-hover: #0369A1; --n-color-pressed: #075985; --n-color-focus: #0369A1; --n-color-disabled: #0284C7; --n-ripple-color: #0284C7; --n-text-color: #FFF; --n-text-color-hover: #FFF; --n-text-color-pressed: #FFF; --n-text-color-focus: #FFF; --n-text-color-disabled: #FFF; --n-border: 1px solid #0284C7; --n-border-hover: 1px solid #0369A1; --n-border-pressed: 1px solid #075985; --n-border-focus: 1px solid #0369A1; --n-border-disabled: 1px solid #0284C7; --n-width: initial; --n-height: 32px; --n-font-size: 13px; --n-padding: 0 13px; --n-icon-size: 18px; --n-icon-margin: 6px; --n-border-radius: 7px;">
               <!---->
               <transition-stub name="fade-in-width-expand-transition" appear="false" persisted="false" css="true"><span class="n-button__icon"><transition-stub name="icon-switch-transition" appear="true" persisted="false" css="true"><div class="n-icon-slot" role="none"><svg data-v-5ede0785="" data-v-797185e8="" aria-hidden="true" class="app-icon" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="14"><circle data-v-5ede0785="" cx="18" cy="18" r="3"></circle><circle data-v-5ede0785="" cx="6" cy="6" r="3"></circle><path data-v-5ede0785="" d="M6 21V9a9 9 0 0 0 9 9"></path></svg></div></transition-stub></span></transition-stub><span class="n-button__content"> 合并 (1)</span>
@@ -267,7 +282,6 @@ exports[`组件快照 > App 初始渲染快照 1`] = `
     <!---->
     <!---->
   </div>
-  <!---->
   <!---->
 </div>"
 `;

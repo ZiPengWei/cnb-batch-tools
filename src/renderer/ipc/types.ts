@@ -1,4 +1,9 @@
-import type { MergePair, MergeResult, MergeStyle } from "../../main/services/mergeTypes";
+import type {
+  MergePair,
+  MergeProgressEvent,
+  MergeResult,
+  MergeStyle,
+} from "../../main/services/mergeTypes";
 
 export type AuthState = {
   baseUrl: string;
@@ -14,8 +19,6 @@ export type ListProjectsItem = {
   id: string;
   display: string;
   search: string;
-  pinyinFull: string;
-  pinyinInitials: string;
   /** 是否被当前用户在 CNB 服务端置顶 */
   pinned?: boolean;
 };
@@ -44,4 +47,8 @@ export type BatchMergeLogEvent = {
   runId?: string;
   text: string;
   error?: boolean;
+};
+
+export type BatchMergeProgressEvent = MergeProgressEvent & {
+  runId?: string;
 };

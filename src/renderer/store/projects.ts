@@ -3,6 +3,15 @@ import { listBranches, listProjects, setRepoPinned } from "../ipc/bridge";
 import type { ListProjectsItem } from "../ipc/types";
 import { scoreRepoMatch } from "../utils/branchMatch";
 
+/** 由 merge store 注册的同步回调，用于源分支变化时剔除同名目标分支，避免循环依赖 */
+let onSourceBranchSelectedHook: ((branch: string) => boolean) | null = null;
+
+export function registerSourceBranchSelectedHook(
+  hook: ((branch: string) => boolean) | null
+) {
+  onSourceBranchSelectedHook = hook;
+}
+
 const isE2E =
   (import.meta as any).env?.VITE_E2E === "1" ||
   String((import.meta as any).env?.MODE || "").toLowerCase() === "e2e";
@@ -136,6 +145,14 @@ export const useProjectsStore = defineStore("projects", {
     targetBranchesLoading: false,
     targetBranchesError: "",
     selectedSourceBranch: "",
+    /** 主进程后台按提交时间排序是否进行中 */
+    branchesSorting: false,
+    /** 用户正在交互时暂存待应用的排序结果，防误点跳动 */
+    pendingSortedBranches: null as { repo: string; branches: string[] } | null,
+    /** 用户是否正在分支列表中悬停/过滤/操作 */
+    userInteractingWithBranches: false,
+    /** 递增信号：自动恢复上次仓库/源分支后通知列表滚入视口 */
+    restoredScrollSeq: 0,
   }),
   getters: {
     filteredItems(state) {
@@ -179,6 +196,9 @@ export const useProjectsStore = defineStore("projects", {
       this.targetBranchesLoading = false;
       this.targetBranchesError = "";
       this.selectedSourceBranch = "";
+      this.branchesSorting = false;
+      this.pendingSortedBranches = null;
+      this.userInteractingWithBranches = false;
     },
     setFilter(text: string) {
       this.filter = text;
@@ -299,8 +319,6 @@ export const useProjectsStore = defineStore("projects", {
               id: `demo/p${id}`,
               display: `demo/p${id}`,
               search: `demo/p${id}`,
-              pinyinFull: "",
-              pinyinInitials: "",
             } satisfies ListProjectsItem;
           });
           this.items = items;
@@ -357,6 +375,7 @@ export const useProjectsStore = defineStore("projects", {
               id: last.repo,
               display: item?.display || last.name || last.repo,
             });
+            this.restoredScrollSeq += 1;
           }
         }
       } catch (e) {
@@ -373,6 +392,8 @@ export const useProjectsStore = defineStore("projects", {
       this.selectedSourceBranch = "";
       this.sourceBranches = [];
       this.targetBranches = [];
+      this.branchesSorting = false;
+      this.pendingSortedBranches = null;
       // 持久化本次选择（同仓库重选保留源分支记忆，换仓库清空）
       const prev = readLastProject();
       this.persistLastProject({
@@ -383,11 +404,20 @@ export const useProjectsStore = defineStore("projects", {
       await this.loadAllBranches();
     },
     /**
-     * 记录源分支选择并持久化（配合 selectProject / loadAllBranches 的恢复逻辑，
-     * 重开窗口/重启后自动回到上次的仓库与源分支）。
+     * 记录源分支选择并持久化，同时自动剔除已选目标分支中的同名分支，
+     * 防止出现 `dev → dev` 且右侧目标行被禁用锁死的 Bug。
+     * 返回 true 表示本次确实自动排除了同名目标分支。
      */
-    chooseSourceBranch(name: string) {
+    chooseSourceBranch(name: string): boolean {
       this.selectedSourceBranch = name;
+      let removedConflictTarget = false;
+      if (name && onSourceBranchSelectedHook) {
+        try {
+          removedConflictTarget = onSourceBranchSelectedHook(name);
+        } catch {
+          removedConflictTarget = false;
+        }
+      }
       const last = readLastProject();
       if (last && last.repo === this.selectedRepo) {
         this.persistLastProject({ ...last, sourceBranch: name });
@@ -398,6 +428,7 @@ export const useProjectsStore = defineStore("projects", {
           sourceBranch: name,
         });
       }
+      return removedConflictTarget;
     },
     /** 持久化上次会话选择（失败静默，不影响主流程） */
     persistLastProject(last: LastProject) {
@@ -418,6 +449,8 @@ export const useProjectsStore = defineStore("projects", {
       this.targetBranchesError = "";
       this.sourceBranches = [];
       this.targetBranches = [];
+      this.branchesSorting = false;
+      this.pendingSortedBranches = null;
       try {
         if (isE2E) {
           if (!isCurrent()) return;
@@ -451,6 +484,14 @@ export const useProjectsStore = defineStore("projects", {
             list.includes(last.sourceBranch)
           ) {
             this.selectedSourceBranch = last.sourceBranch;
+            if (onSourceBranchSelectedHook) {
+              try {
+                onSourceBranchSelectedHook(last.sourceBranch);
+              } catch {
+                /* ignore */
+              }
+            }
+            this.restoredScrollSeq += 1;
           }
         }
       } catch (e) {
@@ -466,10 +507,28 @@ export const useProjectsStore = defineStore("projects", {
         }
       }
     },
+    /** 更新后台提交时间排序状态 */
+    setBranchesSorting(repo: string, sorting: boolean) {
+      if (repo !== this.selectedRepo) return;
+      this.branchesSorting = Boolean(sorting);
+    },
+    /** 标记用户是否正在交互分支列表（悬停/过滤/操作），防排序完成瞬间跳动误点 */
+    setUserInteractingWithBranches(interacting: boolean) {
+      this.userInteractingWithBranches = interacting;
+    },
+    /** 用户手动确认应用暂存的排序结果 */
+    applyPendingSortedBranches() {
+      const pending = this.pendingSortedBranches;
+      this.pendingSortedBranches = null;
+      if (!pending || pending.repo !== this.selectedRepo || !pending.branches.length) {
+        return;
+      }
+      this.sourceBranches = pending.branches.slice();
+      this.targetBranches = pending.branches.slice();
+    },
     /**
      * 应用主进程后台计算完成的"按最新提交时间排序"分支列表。
-     * 快速路径已先返回名称序供立即选择；此处校验仓库匹配与加载态后平滑更新，
-     * 选择态（selectedSourceBranch / merge.selectedTargets）由各 store 保留。
+     * 若用户正在列表中交互（如悬停准备点击），暂存结果并提示一键应用，避免原地重排造成误点。
      */
     applySortedBranches(repo: string, branches: string[]) {
       if (isE2E) return;
@@ -480,8 +539,14 @@ export const useProjectsStore = defineStore("projects", {
         prev.length === branches.length &&
         branches.every((b, i) => prev[i] === b)
       ) {
+        this.pendingSortedBranches = null;
         return; // 顺序未变化，无需刷新
       }
+      if (this.userInteractingWithBranches) {
+        this.pendingSortedBranches = { repo, branches: branches.slice() };
+        return;
+      }
+      this.pendingSortedBranches = null;
       this.sourceBranches = branches.slice();
       this.targetBranches = branches.slice();
     },

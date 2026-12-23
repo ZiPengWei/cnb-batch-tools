@@ -1,5 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
-import { clearAuth, setAuth, webLogin } from '../ipc/bridge'
+import { clearAuth, loadSavedAuth, setAuth, webLogin } from '../ipc/bridge'
 import { useMergeStore } from './merge'
 import { useProjectsStore } from './projects'
 
@@ -34,17 +34,37 @@ export const useAuthStore = defineStore('auth', {
   }),
   actions: {
     async loadLocal() {
-      try {
-        const raw = localStorage.getItem(CNB_AUTH_STORAGE_KEY)
-        if (raw) {
-          const data = JSON.parse(raw) as any
-          if (typeof data.baseUrl === 'string') this.baseUrl = data.baseUrl
-          if (typeof data.token === 'string') this.token = data.token
-          if (typeof data.webCookie === 'string') this.webCookie = data.webCookie
-          if (data.mode === 'cookie' || data.mode === 'token') this.mode = data.mode
-          if (typeof data.rememberToken === 'boolean') this.rememberToken = data.rememberToken
+      let loadedFromSecureStorage = false
+      if (!isE2E && typeof loadSavedAuth === 'function') {
+        try {
+          const saved = await loadSavedAuth()
+          if (saved && (saved.webCookie || saved.token)) {
+            this.baseUrl = saved.baseUrl
+            this.token = saved.token
+            this.webCookie = saved.webCookie
+            this.mode = saved.mode
+            this.rememberToken = saved.rememberToken
+            loadedFromSecureStorage = true
+            // 已迁入主进程加密存储，顺手清理历史明文 localStorage
+            localStorage.removeItem(CNB_AUTH_STORAGE_KEY)
+          }
+        } catch {
+          /* ignore */
         }
-      } catch {}
+      }
+      if (!loadedFromSecureStorage) {
+        try {
+          const raw = localStorage.getItem(CNB_AUTH_STORAGE_KEY)
+          if (raw) {
+            const data = JSON.parse(raw) as any
+            if (typeof data.baseUrl === 'string') this.baseUrl = data.baseUrl
+            if (typeof data.token === 'string') this.token = data.token
+            if (typeof data.webCookie === 'string') this.webCookie = data.webCookie
+            if (data.mode === 'cookie' || data.mode === 'token') this.mode = data.mode
+            if (typeof data.rememberToken === 'boolean') this.rememberToken = data.rememberToken
+          }
+        } catch {}
+      }
       if (isE2E) {
         this.connected = true
         this.userName = 'E2E'
@@ -53,19 +73,22 @@ export const useAuthStore = defineStore('auth', {
         return
       }
       // 有已保存的凭证时静默重连，恢复登录状态
-      // （macOS 关窗重开 / 应用重启后不再回到登录页）
-      await this.restoreSession()
+      await this.restoreSession(loadedFromSecureStorage)
+    },
+    /** 判断当前运行是否处于可调用主进程加密存储的 Electron 环境 */
+    canUseSecureStorage(): boolean {
+      return typeof (globalThis as any)?.window?.ipcRenderer?.invoke === 'function'
     },
     /**
      * 静默重连：用已持久化的凭证向主进程重新认证并恢复 connected 状态。
-     * 成功则恢复用户名并加载仓库列表；失败则静默保持未连接（凭证保留，用户可手动重试）。
-     * 凭证确认失效（401）时弹出"是否重新登录"提示。
+     * 成功则恢复用户名并加载仓库列表；若来源于旧 localStorage，自动迁入主进程加密存储。
      */
-    async restoreSession() {
+    async restoreSession(alreadyInSecureStorage = false) {
       if (this.connected) return
       const hasCredentials =
         this.mode === 'cookie' ? Boolean(this.webCookie) : Boolean(this.token)
       if (!hasCredentials) return
+      const shouldPersist = this.mode === 'cookie' ? true : this.rememberToken
       this.busy = true
       let expired = ''
       try {
@@ -74,10 +97,17 @@ export const useAuthStore = defineStore('auth', {
           token: this.token,
           webCookie: this.webCookie,
           mode: this.mode,
+          ...(this.canUseSecureStorage() && !alreadyInSecureStorage && shouldPersist
+            ? { persist: true }
+            : {}),
         })
         if (res?.ok) {
           this.connected = true
           this.userName = res.user?.nickname || res.user?.username || ''
+          // 旧明文迁移成功后再清理 localStorage
+          if (this.canUseSecureStorage() && shouldPersist) {
+            localStorage.removeItem(CNB_AUTH_STORAGE_KEY)
+          }
           const projects = useProjectsStore()
           projects.loadProjects()
         } else if (res?.error?.status === 401) {
@@ -134,6 +164,11 @@ export const useAuthStore = defineStore('auth', {
       await this.loginViaWeb(true)
     },
     saveLocal() {
+      // Electron 环境下凭证由主进程 safeStorage 加密保存，不再明文落入 localStorage
+      if (this.canUseSecureStorage()) {
+        localStorage.removeItem(CNB_AUTH_STORAGE_KEY)
+        return
+      }
       // 网页登录（Cookie 模式）始终记住会话，不受"保存登录状态"控制；
       // "保存登录状态"仅对访问令牌生效。
       if (this.mode === 'cookie') {
@@ -179,14 +214,15 @@ export const useAuthStore = defineStore('auth', {
         this.baseUrl = COOKIE_BASE_URL
         this.token = ''
         this.expiredMessage = ''
-        this.saveLocal()
         const r = await setAuth({
           baseUrl: COOKIE_BASE_URL,
           token: '',
           webCookie: res.cookie,
           mode: 'cookie',
+          ...(this.canUseSecureStorage() ? { persist: true } : {}),
         })
         if (r?.ok) {
+          this.saveLocal()
           this.connected = true
           this.userName =
             r.user?.nickname || r.user?.username || res.user?.nickname || res.user?.username || ''
@@ -256,6 +292,7 @@ export const useAuthStore = defineStore('auth', {
           token: this.token.trim(),
           webCookie: this.webCookie.trim(),
           mode: 'token',
+          ...(this.canUseSecureStorage() ? { persist: this.rememberToken } : {}),
         })
         if (res?.ok) {
           this.connected = true

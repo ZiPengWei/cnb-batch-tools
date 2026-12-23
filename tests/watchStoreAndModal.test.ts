@@ -245,6 +245,31 @@ describe("GitWatchModal.vue", () => {
       })
     );
 
+    // 删除规则需两步确认：定位新建规则 r-new（未分组排在命名分组后），首次点击仅进入确认态
+    const ruleRows = Array.from(document.body.querySelectorAll(".watch-rule-row"));
+    const mobileRow = ruleRows.find((el) =>
+      (el.textContent || "").includes("org/mobile")
+    );
+    expect(mobileRow).toBeTruthy();
+    const delBtn = mobileRow!.querySelector(
+      'button[aria-label="删除规则"]'
+    ) as HTMLButtonElement | null;
+    expect(delBtn).toBeTruthy();
+    delBtn!.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(bridgeMocks.deleteWatchRule).not.toHaveBeenCalled();
+
+    const confirmDelBtn = mobileRow!.querySelector(
+      'button[aria-label="确认删除规则"]'
+    ) as HTMLButtonElement | null;
+    expect(confirmDelBtn).toBeTruthy();
+    bridgeMocks.deleteWatchRule.mockResolvedValueOnce({ ok: true, rules: [] });
+    confirmDelBtn!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(bridgeMocks.deleteWatchRule).toHaveBeenCalledWith({
+      id: "r-new",
+    });
+
     wrapper.unmount();
   });
 });

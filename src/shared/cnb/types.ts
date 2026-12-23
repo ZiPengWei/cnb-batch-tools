@@ -64,7 +64,7 @@ export type CnbApiError = {
 
 export type CreatePullResult =
   | { status: 'noop'; message: string }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; code?: number }
   | CnbPull
 
 export type WatchMergeStyle = 'merge' | 'squash' | 'rebase'

@@ -10,6 +10,11 @@
           :class="`is-${stepState}`"
         >2.</span>{{ ' ' }}<span class="wb-col-title">选择源分支</span>
         <span class="wb-col-count wb-mono">{{ branches.length }}</span>
+        <span
+          v-if="sorting"
+          class="sorting-pill"
+          title="正在按最新提交时间后台排序"
+        >排序中…</span>
       </div>
       <button
         class="wb-col-action-btn"
@@ -39,19 +44,44 @@
     </div>
 
     <div
+      v-if="hasPendingSort"
+      class="pending-sort-bar"
+    >
+      <span class="pending-sort-text">
+        <AppIcon
+          name="arrow-up-down"
+          :size="12"
+        />
+        <span>已按最新提交完成排序</span>
+      </span>
+      <button
+        class="pending-sort-btn"
+        type="button"
+        @click="emit('apply-pending-sort')"
+      >
+        应用排序
+      </button>
+    </div>
+
+    <div
+      ref="scrollContainerRef"
       aria-label="源分支列表"
       class="wb-list-scroll"
       :style="scrollStyle"
       tabindex="0"
       @keydown="emit('keydown', $event)"
+      @mouseenter="emit('interact', true)"
+      @mouseleave="emit('interact', false)"
+      @scroll="onScroll"
     >
       <div class="wb-list-inner">
         <div
           v-if="branchItems.length"
           class="wb-list-stack"
+          :style="spacerStyle"
         >
           <button
-            v-for="item in branchItems"
+            v-for="item in renderedItems"
             :key="item.name"
             class="wb-row branch-row"
             :class="{ 'gl-kbd-active': kbdActiveKey === item.name }"
@@ -118,6 +148,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useVirtualRows } from '../composables/useVirtualRows'
 import { getBranchTone } from '../utils/branchMatch'
 import { NButton, NText } from '../ui/naive'
 import AppIcon from './AppIcon.vue'
@@ -128,6 +159,7 @@ import ListSkeleton from './ListSkeleton.vue'
 
 export type SourceBranchColumnExposed = {
   focusFilter: () => void
+  scrollToKey: (key: string) => void
 }
 
 const props = withDefaults(
@@ -142,10 +174,14 @@ const props = withDefaults(
     kbdActiveKey: string
     stepState?: 'pending' | 'active' | 'done'
     shortcut?: string
+    sorting?: boolean
+    hasPendingSort?: boolean
   }>(),
   {
     stepState: 'pending',
     shortcut: '',
+    sorting: false,
+    hasPendingSort: false,
   },
 )
 
@@ -154,9 +190,12 @@ const emit = defineEmits<{
   (e: 'refresh'): void
   (e: 'select', name: string, event: MouseEvent): void
   (e: 'keydown', event: KeyboardEvent): void
+  (e: 'interact', active: boolean): void
+  (e: 'apply-pending-sort'): void
 }>()
 
 const filterRef = ref<FilterInputExposed | null>(null)
+const scrollContainerRef = ref<HTMLElement | null>(null)
 const scrollStyle = { overflowY: 'auto' as const }
 
 const branchItems = computed(() =>
@@ -165,6 +204,22 @@ const branchItems = computed(() =>
     tone: getBranchTone(name),
   })),
 )
+
+const {
+  visibleSlice: renderedItems,
+  spacerStyle,
+  onScroll,
+  scrollToIndex,
+} = useVirtualRows({
+  rows: branchItems,
+  containerRef: scrollContainerRef,
+  rowHeight: 34,
+})
+
+function scrollToKey(key: string) {
+  const idx = branchItems.value.findIndex((item) => item.name === key)
+  if (idx >= 0) scrollToIndex(idx)
+}
 
 const emptyHint = computed(() => {
   if (props.totalCount && props.filter.trim()) return '尝试调整分支关键字'
@@ -176,7 +231,7 @@ function focusFilter() {
   filterRef.value?.focus()
 }
 
-defineExpose<SourceBranchColumnExposed>({ focusFilter })
+defineExpose<SourceBranchColumnExposed>({ focusFilter, scrollToKey })
 </script>
 
 <style scoped>
@@ -202,5 +257,60 @@ defineExpose<SourceBranchColumnExposed>({ focusFilter })
 .branch-row[data-selected='true'] .branch-name {
   color: var(--wb-accent-text);
   font-weight: 600;
+}
+
+.sorting-pill {
+  font-size: 10.5px;
+  color: var(--wb-accent-text);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: var(--wb-accent-soft);
+  white-space: nowrap;
+  flex: 0 0 auto;
+  animation: wb-pulse 1.4s ease-in-out infinite;
+}
+
+.pending-sort-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 8px 0;
+  padding: 5px 9px;
+  border-radius: var(--wb-radius-sm);
+  border: 1px solid var(--wb-accent-border);
+  background-color: var(--wb-accent-soft);
+  font-size: 11.5px;
+  color: var(--wb-accent-text);
+  flex: 0 0 auto;
+}
+
+.pending-sort-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pending-sort-btn {
+  border: 1px solid var(--wb-accent-border);
+  background-color: var(--wb-bg-elevated);
+  color: var(--wb-accent-text);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--wb-transition),
+    transform 120ms var(--wb-ease-out);
+}
+
+.pending-sort-btn:hover {
+  background-color: var(--wb-accent-active);
+}
+
+.pending-sort-btn:active {
+  transform: scale(0.96);
 }
 </style>

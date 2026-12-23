@@ -20,6 +20,7 @@ const bridgeState = {
 vi.mock("../src/renderer/ipc/bridge", () => ({
   webLogin: vi.fn(async () => bridgeState.webLoginResult),
   setAuth: vi.fn(async () => bridgeState.setAuthResult),
+  loadSavedAuth: vi.fn(async () => null),
   clearAuth: vi.fn(async () => ({ ok: true })),
   setRepoPinned: vi.fn(async () => ({ ok: true })),
   listProjects: vi.fn(async () => ({ items: [] })),
@@ -29,6 +30,7 @@ vi.mock("../src/renderer/ipc/bridge", () => ({
   notify: vi.fn(async () => ({ ok: true })),
   setMergeRunning: vi.fn(async () => ({ ok: true })),
   onBatchMergeLog: vi.fn(() => () => {}),
+  onBatchMergeProgress: vi.fn(() => () => {}),
 }));
 
 import { CNB_AUTH_STORAGE_KEY, useAuthStore } from "../src/renderer/store/auth";
@@ -117,7 +119,7 @@ describe("authStore 认证模式与持久化", () => {
 
     await auth.loginViaWeb();
     projects.items = [
-      { id: "org/repo", display: "org/repo", search: "org/repo", pinyinFull: "", pinyinInitials: "" },
+      { id: "org/repo", display: "org/repo", search: "org/repo" },
     ];
     projects.selectedRepo = "org/repo";
     projects.selectedProjectName = "org/repo";

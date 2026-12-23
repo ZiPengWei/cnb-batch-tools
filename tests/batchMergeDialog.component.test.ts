@@ -42,7 +42,7 @@ describe('BatchMergeConfirmDialog', () => {
     await nextTick()
 
     const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
-      (b) => (b.textContent || '').trim() === '确认',
+      (b) => (b.textContent || '').trim().startsWith('确认'),
     )
     expect(confirmBtn).toBeTruthy()
     ;(confirmBtn as HTMLButtonElement).click()
@@ -84,7 +84,7 @@ describe('BatchMergeConfirmDialog', () => {
     await nextTick()
 
     const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
-      (b) => (b.textContent || '').trim() === '确认',
+      (b) => (b.textContent || '').trim().startsWith('确认'),
     )
     expect(confirmBtn).toBeTruthy()
     ;(confirmBtn as HTMLButtonElement).click()
@@ -116,7 +116,7 @@ describe('BatchMergeConfirmDialog 目标标签可移除与合并历史', () => {
     (globalThis as any).window.ipcRenderer = originalIpc2
   })
 
-  it('点击目标标签的关闭按钮 emit remove-target', async () => {
+  it("点击目标标签的关闭按钮 emit remove-target", async () => {
     const run = vi.fn()
     const wrapper = mount(BatchMergeConfirmDialog, {
       attachTo: document.body,
@@ -284,7 +284,7 @@ describe('BatchMergeConfirmDialog 目标标签可移除与合并历史', () => {
     expect(wrapper.emitted('update:mergeStyle')?.[0]?.[0]).toBe('squash')
 
     const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
-      (b) => (b.textContent || '').trim() === '确认',
+      (b) => (b.textContent || '').trim().startsWith('确认'),
     )
     ;(confirmBtn as HTMLButtonElement).click()
     await nextTick()
@@ -308,6 +308,154 @@ describe('BatchMergeConfirmDialog 目标标签可移除与合并历史', () => {
       cancelled: true,
     })
     await nextTick()
+    wrapper.unmount()
+  })
+
+  it("删光全部目标分支后确认按钮禁用且 Ctrl/Cmd+Enter 不触发 run", async () => {
+    const run = vi.fn().mockResolvedValue(null)
+    const wrapper = mount(BatchMergeConfirmDialog, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        repo: 'org/repo',
+        sourceBranches: ['feat'],
+        targetCount: 1,
+        targetBranches: ['dev'],
+        logLines: [],
+        run,
+      },
+    })
+    await nextTick()
+
+    await wrapper.setProps({ targetBranches: [], targetCount: 0 })
+    await nextTick()
+
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (b) => (b.textContent || '').trim().startsWith('确认'),
+    ) as HTMLButtonElement | undefined
+    expect(confirmBtn).toBeTruthy()
+    expect(confirmBtn!.disabled).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true }))
+    await nextTick()
+    expect(run).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it("合并中终端顶栏融合无重复 lines 计数、含复制按钮且用户上滚出现回到底部按钮", async () => {
+    let resolveRun!: (v: any) => void
+    const run = vi.fn(
+      () =>
+        new Promise((r) => {
+          resolveRun = r
+        }),
+    )
+
+    const wrapper = mount(BatchMergeConfirmDialog, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        repo: 'org/repo',
+        sourceBranches: ['feat'],
+        targetCount: 1,
+        targetBranches: ['dev'],
+        logLines: ['L1', 'L2'],
+        run,
+      },
+    })
+    await nextTick()
+
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (b) => (b.textContent || '').trim().startsWith('确认'),
+    )
+    ;(confirmBtn as HTMLButtonElement).click()
+    await nextTick()
+    await nextTick()
+
+    const wrap = document.body.querySelector(
+      '[data-testid="confirm-log-wrapper"]',
+    ) as HTMLElement | null
+    expect(wrap).toBeTruthy()
+    // 验证仅出现一次 "2 lines"（无双工具栏重复计数）
+    const matches = (wrap!.textContent || '').match(/\b2 lines\b/g) || []
+    expect(matches.length).toBe(1)
+    expect(wrap!.textContent || '').toContain('复制')
+
+    // 模拟用户主动上滚查看较早日志
+    const scroller = wrap!.querySelector(
+      '[data-testid="confirm-log-scroll"]',
+    ) as HTMLDivElement
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 500 })
+    scroller.scrollTop = 100
+    scroller.dispatchEvent(new Event('scroll'))
+    await nextTick()
+
+    // 上滚后新增日志不强制拉回底部，且出现「回到底部」按钮
+    await wrapper.setProps({ logLines: ['L1', 'L2', 'L3'] })
+    await nextTick()
+    expect(scroller.scrollTop).toBe(100)
+    const jumpBtn = Array.from(wrap!.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').includes('回到底部'),
+    ) as HTMLButtonElement | undefined
+    expect(jumpBtn).toBeTruthy()
+
+    // 点击「回到底部」立即滚回底部并收起浮标
+    jumpBtn!.click()
+    await nextTick()
+    await nextTick()
+    expect(scroller.scrollTop).toBe(500)
+
+    resolveRun({ ok: true, merged: [], conflicts: [], noop: [], failures: [] })
+    await nextTick()
+    wrapper.unmount()
+  })
+
+  it("confirmRun 结束后在 after-leave 之前保持运行态视图不闪回确认表单", async () => {
+    const run = vi.fn().mockResolvedValue({
+      ok: true,
+      merged: [{ source: 'feat', target: 'dev' }],
+      conflicts: [],
+      noop: [],
+      failures: [],
+    })
+
+    const wrapper = mount(BatchMergeConfirmDialog, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        repo: 'org/repo',
+        sourceBranches: ['feat'],
+        targetCount: 1,
+        targetBranches: ['dev'],
+        logLines: ['✓ 合并成功: feat -> dev'],
+        run,
+      },
+    })
+    await nextTick()
+
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (b) => (b.textContent || '').trim().startsWith('确认'),
+    )
+    ;(confirmBtn as HTMLButtonElement).click()
+    for (let i = 0; i < 6; i++) {
+      await nextTick()
+      await Promise.resolve()
+    }
+
+    // run 已结束并发出 update:show=false，此时模拟尚未触发 after-leave
+    expect(wrapper.emitted('update:show')?.[0]?.[0]).toBe(false)
+    expect(wrapper.emitted('run-finish')).toBeTruthy()
+    await wrapper.setProps({ show: false })
+    await nextTick()
+    expect((wrapper.vm as any).confirmRunning).toBe(true)
+
+    // 触发 after-leave 后才复位 confirmRunning
+    ;(wrapper.vm as any).onAfterLeave()
+    await nextTick()
+    expect((wrapper.vm as any).confirmRunning).toBe(false)
+    expect(wrapper.emitted('after-leave')).toBeTruthy()
+
     wrapper.unmount()
   })
 })

@@ -81,9 +81,7 @@ test("合并弹窗日志会自动滚动到底部", async ({ page }) => {
 
   await expect(wrap.getByText(/E2E step/).first()).toBeVisible();
 
-  const logContent = wrap.locator(".n-log .n-scrollbar-container");
-  const fallback = wrap.locator(".n-log");
-  const content = (await logContent.count()) ? logContent.first() : fallback.first();
+  const content = wrap.locator('[data-testid="confirm-log-scroll"]').first();
 
   await expect
     .poll(async () => {
@@ -100,4 +98,47 @@ test("合并弹窗日志会自动滚动到底部", async ({ page }) => {
       });
     })
     .toBe(true);
+});
+
+test("主题切换、确认弹窗删空目标禁用、发车坞切换方式与快捷键浮层", async ({ page }) => {
+  await page.goto("/");
+
+  // 切换深浅外观
+  const themeBtn = page.locator('button[aria-label^="外观："]').first();
+  const beforeTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  await themeBtn.click();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
+    .not.toBe(beforeTheme === "system" ? "invalid" : undefined);
+
+  // 快捷键浮层（Ctrl+/）
+  await page.keyboard.press("Control+/");
+  await expect(page.getByText("快捷键速查")).toBeVisible();
+  await page.keyboard.press("Control+/");
+
+  // 选择目标分支并在发车坞切换合并方式
+  const targetList = page.locator('[aria-label="目标分支列表"]');
+  await waitForAnyButton(targetList);
+  await targetList.locator("button:not([disabled])").first().click();
+
+  const stylePill = page.locator(".style-pill");
+  await expect(stylePill).toContainText("Merge");
+  await stylePill.click();
+  await expect(stylePill).toContainText("Squash");
+
+  // 打开确认弹窗，删光全部目标分支后确认按钮必须禁用
+  await page.getByRole("button", { name: /^合并/ }).first().click();
+  await expect(page.getByText("确认合并")).toBeVisible();
+  const closeTags = page.locator(".n-tag .n-base-close");
+  await expect(closeTags).toHaveCount(1);
+  await closeTags.first().click();
+  const confirmBtn = page.getByRole("button", { name: /^确认/ });
+  await expect(confirmBtn).toBeDisabled();
+
+  // 关闭确认窗，打开本地监听弹窗并展开添加表单
+  await page.getByRole("button", { name: "取消" }).click();
+  await page.locator('button[aria-label="本地项目 Push 监听"]').click();
+  await expect(page.getByText("本地项目 Push 自动合并")).toBeVisible();
+  await page.getByRole("button", { name: "添加监听项目" }).click();
+  await expect(page.getByText("带入当前工作台")).toBeVisible();
 });

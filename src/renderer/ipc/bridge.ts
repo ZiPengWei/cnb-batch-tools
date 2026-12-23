@@ -1,6 +1,7 @@
 import type { ListBranchesResponse, ListProjectsResponse } from "./types";
 import type {
   BatchMergeLogEvent,
+  BatchMergeProgressEvent,
   BatchMergeRequest,
   BatchMergeResponse,
 } from "./types";
@@ -22,6 +23,24 @@ function invoke(): IpcInvoke {
   );
 }
 
+export interface SavedAuthPayload {
+  baseUrl: string;
+  token: string;
+  webCookie: string;
+  mode: "token" | "cookie";
+  rememberToken: boolean;
+}
+
+/** 从主进程加密存储读取已保存的 CNB 凭证（非 Electron 环境返回 null） */
+export async function loadSavedAuth(): Promise<SavedAuthPayload | null> {
+  if (!window.ipcRenderer?.invoke) return null;
+  try {
+    return (await invoke()("cnb:load-saved-auth")) as SavedAuthPayload | null;
+  } catch {
+    return null;
+  }
+}
+
 export async function setAuth(payload: {
   baseUrl: string;
   token: string;
@@ -29,6 +48,8 @@ export async function setAuth(payload: {
   webCookie?: string;
   /** 认证模式：token=访问令牌（api.cnb.cool），cookie=网页登录会话（cnb.cool） */
   mode?: "token" | "cookie";
+  /** 是否持久化到主进程加密存储（true=写入，false=清除，undefined=不变） */
+  persist?: boolean;
 }) {
   return invoke()("cnb:set-auth", payload) as Promise<any>;
 }
@@ -68,8 +89,26 @@ export async function listProjects(): Promise<ListProjectsResponse> {
 
 export async function listBranches(payload: {
   repo: string;
+  /** 辅助场景（如监听配置弹窗）传 true，避免打断主工作台后台排序 */
+  skipSort?: boolean;
 }): Promise<ListBranchesResponse> {
   return invoke()("cnb:list-branches", payload) as Promise<ListBranchesResponse>;
+}
+
+/** 订阅主进程后台分支提交时间排序开始/结束状态 */
+export function onBranchesSorting(
+  callback: (payload: { repo: string; sorting: boolean }) => void
+) {
+  const ipc = window.ipcRenderer;
+  if (!ipc?.on || !ipc?.off) return () => {};
+  const handler = (
+    _event: any,
+    payload: { repo: string; sorting: boolean }
+  ) => callback(payload);
+  ipc.on("cnb:branches-sorting", handler);
+  return () => {
+    ipc.off("cnb:branches-sorting", handler);
+  };
 }
 
 /** 分支提交时间排序在主进程后台计算完成后的推送（快速路径先返回名称序） */
@@ -121,6 +160,40 @@ export function onBatchMergeLog(callback: (e: BatchMergeLogEvent) => void) {
   return () => {
     ipc.off("cnb:batch-merge-log", handler);
   };
+}
+
+/** 订阅结构化批量合并进度事件（按目标分支直接驱动 UI 状态胶囊） */
+export function onBatchMergeProgress(
+  callback: (e: BatchMergeProgressEvent) => void
+) {
+  const ipc = window.ipcRenderer;
+  if (!ipc?.on || !ipc?.off) return () => {};
+  (ipc as any).removeAllListeners?.("cnb:batch-merge-progress");
+  const handler = (_event: any, payload: BatchMergeProgressEvent) => {
+    callback(payload);
+  };
+  ipc.on("cnb:batch-merge-progress", handler);
+  return () => {
+    ipc.off("cnb:batch-merge-progress", handler);
+  };
+}
+
+/** 窗口创建加载后拉取关窗驻留期间缓冲的后台事件与过期提醒 */
+export async function consumePendingEvents(): Promise<{
+  autoMergeEvents: AutoMergeEventPayload[];
+  authExpired: AuthExpiredInfo | null;
+}> {
+  if (!window.ipcRenderer?.invoke) {
+    return { autoMergeEvents: [], authExpired: null };
+  }
+  try {
+    return (await invoke()("cnb:consume-pending-events")) as {
+      autoMergeEvents: AutoMergeEventPayload[];
+      authExpired: AuthExpiredInfo | null;
+    };
+  } catch {
+    return { autoMergeEvents: [], authExpired: null };
+  }
 }
 
 export async function openExternal(url: string) {

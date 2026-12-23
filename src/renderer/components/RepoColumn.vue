@@ -63,19 +63,22 @@
     </div>
 
     <div
+      ref="scrollContainerRef"
       aria-label="项目列表"
       class="wb-list-scroll"
       :style="scrollStyle"
       tabindex="0"
       @keydown="emit('keydown', $event)"
+      @scroll="onScroll"
     >
       <div class="wb-list-inner">
         <div
           v-if="displayRows.length"
           class="wb-list-stack"
+          :style="spacerStyle"
         >
           <template
-            v-for="(row, idx) in displayRows"
+            v-for="(row, idx) in renderedRows"
             :key="row.type === 'separator' ? `repo-sep-${idx}` : row.id"
           >
             <div
@@ -121,7 +124,7 @@
                   :class="{ 'is-pinned': row.pinned }"
                   :data-pinned="row.pinned ? 'true' : 'false'"
                   role="button"
-                  tabindex="-1"
+                  tabindex="0"
                   :title="row.pinned ? '取消置顶' : '置顶'"
                   @click.stop="emit('toggle-pin', row.id)"
                   @keydown.enter.stop.prevent="emit('toggle-pin', row.id)"
@@ -136,7 +139,7 @@
                   :aria-label="`在浏览器打开仓库 ${row.display}`"
                   class="row-icon-btn web-btn"
                   role="button"
-                  tabindex="-1"
+                  tabindex="0"
                   title="在浏览器打开仓库"
                   @click.stop="emit('open-web', { id: row.id })"
                   @keydown.enter.stop.prevent="emit('open-web', { id: row.id })"
@@ -193,6 +196,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useVirtualRows } from '../composables/useVirtualRows'
 import type { ListProjectsItem } from '../ipc/types'
 import { splitRepoPath } from '../utils/branchMatch'
 import { NButton, NText } from '../ui/naive'
@@ -204,6 +208,7 @@ import ListSkeleton from './ListSkeleton.vue'
 
 export type RepoColumnExposed = {
   focusFilter: () => void
+  scrollToKey: (key: string) => void
 }
 
 type RepoDisplayRow =
@@ -252,6 +257,7 @@ const emit = defineEmits<{
 }>()
 
 const filterRef = ref<FilterInputExposed | null>(null)
+const scrollContainerRef = ref<HTMLElement | null>(null)
 const scrollStyle = { overflowY: 'auto' as const }
 
 const pinnedSet = computed(() => new Set(props.pinnedRepos))
@@ -281,11 +287,29 @@ const displayRows = computed<RepoDisplayRow[]>(() => {
   return [...pinnedRows, ...normalRows]
 })
 
+const {
+  visibleSlice: renderedRows,
+  spacerStyle,
+  onScroll,
+  scrollToIndex,
+} = useVirtualRows({
+  rows: displayRows,
+  containerRef: scrollContainerRef,
+  rowHeight: 45,
+})
+
+function scrollToKey(key: string) {
+  const idx = displayRows.value.findIndex(
+    (r) => r.type === 'repo' && String(r.id) === key,
+  )
+  if (idx >= 0) scrollToIndex(idx)
+}
+
 function focusFilter() {
   filterRef.value?.focus()
 }
 
-defineExpose<RepoColumnExposed>({ focusFilter })
+defineExpose<RepoColumnExposed>({ focusFilter, scrollToKey })
 </script>
 
 <style scoped>
