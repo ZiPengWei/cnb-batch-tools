@@ -6,7 +6,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import path from "path";
-import { Readable } from "stream";
 
 const spawnMock = vi.fn(() => ({ unref: vi.fn() }));
 const execFileSyncMock = vi.fn(() => "");
@@ -20,15 +19,12 @@ vi.mock("child_process", () => {
   return { ...fns, default: fns };
 });
 
-const axiosGetMock = vi.fn();
-vi.mock("axios", () => ({
-  default: { get: (...args: unknown[]) => axiosGetMock(...(args as [string, any])) },
-}));
-
+import type { FetchLike } from "../src/main/services/updateChecker";
 import {
   buildWinInstallScript,
   cleanupMacOldBundle,
   downloadAsset,
+  fetchLatestAsset,
   findAppInVolume,
   installUpdate,
   MAC_APP_NAME,
@@ -156,17 +152,65 @@ describe("sha256File", () => {
   });
 });
 
+function makeByteStream(chunks: string[]): ReadableStream<Uint8Array> {
+  const enc = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) controller.enqueue(enc.encode(c));
+      controller.close();
+    },
+  });
+}
+
+function makeHeaders(map: Record<string, string>) {
+  const lower = Object.fromEntries(
+    Object.entries(map).map(([k, v]) => [k.toLowerCase(), v]),
+  );
+  return {
+    get: (name: string) => lower[name.toLowerCase()] ?? null,
+  };
+}
+
+describe("fetchLatestAsset", () => {
+  it("按平台匹配 Release 资产", async () => {
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ assets: ASSETS }),
+    });
+    const asset = await fetchLatestAsset({ fetchImpl: fetchMock });
+    expect(asset.name).toBe(process.platform === "darwin" ? MAC_ASSET_NAME : WIN_ASSET_NAME);
+  });
+
+  it("HTTP 非 2xx 时抛错", async () => {
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      statusText: "Bad Gateway",
+      json: async () => ({}),
+    });
+    await expect(fetchLatestAsset({ fetchImpl: fetchMock })).rejects.toThrow("HTTP 502");
+  });
+});
+
 describe("downloadAsset", () => {
-  it("流式写入 + 进度回调到 100%", async () => {
+  it("流式写入 + 进度回调到 100% + sha256 一致通过", async () => {
     const dir = tmpDir();
     const target = path.join(dir, "pkg.bin");
-    axiosGetMock.mockResolvedValueOnce({
-      headers: { "content-length": "2" },
-      data: Readable.from(["a", "b"]),
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: makeHeaders({ "content-length": "2" }),
+      body: makeByteStream(["a", "b"]),
+      json: async () => ({}),
     });
-    const asset = { name: "x", downloadUrl: "http://x/1", size: 2, sha256: "" };
+    // sha256("ab")
+    const sha256 = "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603";
+    const asset = { name: "x", downloadUrl: "http://x/1", size: 2, sha256 };
     const seen: number[] = [];
-    const r = await downloadAsset(asset, target, (p) => seen.push(p.percent));
+    const r = await downloadAsset(asset, target, (p) => seen.push(p.percent), {
+      fetchImpl: fetchMock,
+    });
     expect(fs.readFileSync(target, "utf8")).toBe("ab");
     expect(r.size).toBe(2);
     expect(seen[seen.length - 1]).toBe(100);
@@ -174,12 +218,79 @@ describe("downloadAsset", () => {
   it("sha256 不匹配时抛错并删除文件", async () => {
     const dir = tmpDir();
     const target = path.join(dir, "pkg.bin");
-    axiosGetMock.mockResolvedValueOnce({
-      headers: { "content-length": "1" },
-      data: Readable.from(["z"]),
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: makeHeaders({ "content-length": "1" }),
+      body: makeByteStream(["z"]),
+      json: async () => ({}),
     });
     const asset = { name: "x", downloadUrl: "http://x/1", size: 1, sha256: "0".repeat(64) };
-    await expect(downloadAsset(asset, target)).rejects.toThrow("sha256");
+    await expect(
+      downloadAsset(asset, target, undefined, { fetchImpl: fetchMock }),
+    ).rejects.toThrow("sha256");
+    expect(fs.existsSync(target)).toBe(false);
+  });
+  it("HTTP 非 2xx 时抛错并清理残缺文件", async () => {
+    const dir = tmpDir();
+    const target = path.join(dir, "pkg.bin");
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      statusText: "Not Found",
+      headers: makeHeaders({}),
+      body: null,
+      json: async () => ({}),
+    });
+    const asset = { name: "x", downloadUrl: "http://x/1", size: 1, sha256: "" };
+    await expect(
+      downloadAsset(asset, target, undefined, { fetchImpl: fetchMock }),
+    ).rejects.toThrow("HTTP 404");
+    expect(fs.existsSync(target)).toBe(false);
+  });
+  it("流读取报错时清理残缺文件并抛错", async () => {
+    const dir = tmpDir();
+    const target = path.join(dir, "pkg.bin");
+    const failingStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("part"));
+        controller.error(new Error("stream broke"));
+      },
+    });
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: makeHeaders({ "content-length": "10" }),
+      body: failingStream,
+      json: async () => ({}),
+    });
+    const asset = { name: "x", downloadUrl: "http://x/1", size: 10, sha256: "" };
+    await expect(
+      downloadAsset(asset, target, undefined, { fetchImpl: fetchMock }),
+    ).rejects.toThrow("stream broke");
+    expect(fs.existsSync(target)).toBe(false);
+  });
+  it("空闲超时时中断读取、清理残缺文件并抛错", async () => {
+    const dir = tmpDir();
+    const target = path.join(dir, "pkg.bin");
+    const stalledStream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise<void>(() => {
+          /* 模拟长连接卡死无数据 */
+        });
+      },
+    });
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: makeHeaders({ "content-length": "10" }),
+      body: stalledStream,
+      json: async () => ({}),
+    });
+    const asset = { name: "x", downloadUrl: "http://x/1", size: 10, sha256: "" };
+    await expect(
+      downloadAsset(asset, target, undefined, { fetchImpl: fetchMock, idleTimeoutMs: 30 }),
+    ).rejects.toThrow("超时");
     expect(fs.existsSync(target)).toBe(false);
   });
 });

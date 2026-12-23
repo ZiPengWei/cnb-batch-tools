@@ -1,10 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const axiosGet = vi.hoisted(() => vi.fn());
-
-vi.mock("axios", () => ({
-  default: { get: axiosGet },
-}));
+import { describe, expect, it, vi } from "vitest";
 
 import {
   RELEASES_PAGE_URL,
@@ -12,6 +6,7 @@ import {
   isNewerVersion,
   isSafeExternalUrl,
   normalizeVersion,
+  type FetchLike,
 } from "../src/main/services/updateChecker";
 
 /** 更新检查：版本号规范化、语义化比较、GitHub Release 拉取 */
@@ -61,51 +56,62 @@ describe("isNewerVersion", () => {
 });
 
 describe("fetchLatestRelease", () => {
-  beforeEach(() => {
-    axiosGet.mockReset();
-  });
-
-  it("直连成功时解析 tag_name/html_url", async () => {
-    axiosGet.mockResolvedValueOnce({
-      data: {
+  it("正常解析 tag_name/html_url 并透传 redirect 与 AbortSignal", async () => {
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
         tag_name: "v1.2.0",
         name: "v1.2.0",
         html_url: "https://github.com/ZiPengWei/batch-tools/releases/tag/v1.2.0",
         body: "release notes",
-      },
+      }),
     });
 
-    const rel = await fetchLatestRelease();
+    const rel = await fetchLatestRelease({ fetchImpl: fetchMock });
     expect(rel.tagName).toBe("v1.2.0");
     expect(rel.version).toBe("1.2.0");
     expect(rel.htmlUrl).toContain("/releases/tag/v1.2.0");
-    // 首次尝试应为直连（proxy: false）
-    expect(axiosGet).toHaveBeenCalledTimes(1);
-    expect(axiosGet.mock.calls[0][1]?.proxy).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1]?.redirect).toBe("follow");
+    expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("直连失败后走环境代理重试并成功", async () => {
-    axiosGet
-      .mockRejectedValueOnce(new Error("connect timeout"))
-      .mockResolvedValueOnce({
-        data: { tag_name: "v2.0.0", html_url: "https://example.com/r2" },
-      });
-
-    const rel = await fetchLatestRelease();
-    expect(rel.version).toBe("2.0.0");
-    expect(axiosGet).toHaveBeenCalledTimes(2);
-    expect(axiosGet.mock.calls[1][1]?.proxy).toBeUndefined();
+  it("HTTP 非 2xx 时抛出带状态码的错误", async () => {
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      statusText: "Service Unavailable",
+      json: async () => ({}),
+    });
+    await expect(fetchLatestRelease({ fetchImpl: fetchMock })).rejects.toThrow("HTTP 503");
   });
 
-  it("两次尝试都失败时抛出错误（调用方兜底显示）", async () => {
-    axiosGet.mockRejectedValue(new Error("offline"));
-    await expect(fetchLatestRelease()).rejects.toThrow("offline");
-    expect(axiosGet).toHaveBeenCalledTimes(2);
+  it("网络异常时直接抛出错误", async () => {
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    await expect(fetchLatestRelease({ fetchImpl: fetchMock })).rejects.toThrow("offline");
   });
 
   it("响应缺少 tag_name 时抛出错误", async () => {
-    axiosGet.mockResolvedValueOnce({ data: {} });
-    await expect(fetchLatestRelease()).rejects.toThrow("tag_name");
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+    });
+    await expect(fetchLatestRelease({ fetchImpl: fetchMock })).rejects.toThrow("tag_name");
+  });
+
+  it("超时触发 AbortSignal 并抛出超时错误", async () => {
+    const fetchMock = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+    await expect(fetchLatestRelease({ fetchImpl: fetchMock, timeoutMs: 25 })).rejects.toThrow("超时");
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
   });
 
   it("Release 页地址指向 latest", () => {

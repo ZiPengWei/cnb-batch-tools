@@ -1,10 +1,26 @@
-import axios from "axios";
-
 /**
  * 应用更新检查（基于 GitHub Release）：
  * 主进程启动后自动 + 定时检查，结果推送给渲染层做角标/弹层提示；
  * 仅提示、不强制更新，用户可选择在应用内下载安装或前往 Release 页手动下载。
  */
+
+export interface FetchResponseLike {
+  ok: boolean;
+  status: number;
+  statusText?: string;
+  headers?: { get(name: string): string | null } | null;
+  json(): Promise<any>;
+  body?: ReadableStream<Uint8Array> | null;
+}
+
+export type FetchLike = (
+  input: string,
+  init?: {
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    redirect?: "follow" | "error" | "manual";
+  },
+) => Promise<FetchResponseLike>;
 
 export const GITHUB_REPO = "ZiPengWei/cnb-batch-tools";
 
@@ -58,25 +74,46 @@ export function isNewerVersion(current: string, latest: string): boolean {
 
 /**
  * 拉取 GitHub 最新 Release。
- * 网络策略：先直连（proxy:false，规避环境代理明文转发 HTTPS 的问题），
- * 失败后再走环境代理重试一次（部分网络下 GitHub 必须走代理）。
+ * 主进程注入 Electron `net.fetch` 后会自动遵循系统代理与标准 HTTPS CONNECT 隧道，
+ * 未开启系统代理时自动直连；纯 Node 测试环境默认回退至 `globalThis.fetch`。
  */
-export async function fetchLatestRelease(): Promise<LatestRelease> {
+export async function fetchLatestRelease(opts?: {
+  fetchImpl?: FetchLike;
+  timeoutMs?: number;
+}): Promise<LatestRelease> {
+  const fetchFn = opts?.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  if (typeof fetchFn !== "function") {
+    throw new Error("当前运行环境缺少可用的 fetch 实现");
+  }
+  const timeoutMs = opts?.timeoutMs ?? 10_000;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   const headers = {
     Accept: "application/vnd.github+json",
     "User-Agent": "CNB-Tools-UpdateChecker",
   };
   let data: any;
   try {
-    const res = await axios.get(RELEASE_API_URL, {
+    const res = await fetchFn(RELEASE_API_URL, {
       headers,
-      proxy: false,
-      timeout: 8000,
+      signal: controller.signal,
+      redirect: "follow",
     });
-    data = res.data;
-  } catch {
-    const res = await axios.get(RELEASE_API_URL, { headers, timeout: 8000 });
-    data = res.data;
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`);
+    }
+    data = await res.json();
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`请求超时（${timeoutMs}ms）`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
   const tagName = String(data?.tag_name || "").trim();
   if (!tagName) throw new Error("Release 响应缺少 tag_name");

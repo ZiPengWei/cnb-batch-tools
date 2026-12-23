@@ -3,8 +3,7 @@ import { createHash } from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import axios from "axios";
-import { GITHUB_REPO } from "./updateChecker";
+import { GITHUB_REPO, type FetchLike } from "./updateChecker";
 
 /**
  * 应用内更新安装器（手写轻量方案，不使用 electron-updater）：
@@ -228,73 +227,130 @@ export function resolveDownloadTarget(dir: string, fileName: string): string {
   return "";
 }
 
-/** 获取最新 Release 的当前平台安装包资产（网络策略与 updateChecker 一致：直连失败走代理重试） */
-export async function fetchLatestAsset(): Promise<UpdateAsset> {
+/** 获取最新 Release 的当前平台安装包资产（主进程注入 Electron net.fetch 自动遵循系统代理） */
+export async function fetchLatestAsset(opts?: {
+  fetchImpl?: FetchLike;
+  timeoutMs?: number;
+}): Promise<UpdateAsset> {
+  const fetchFn = opts?.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  if (typeof fetchFn !== "function") {
+    throw new Error("当前运行环境缺少可用的 fetch 实现");
+  }
+  const timeoutMs = opts?.timeoutMs ?? 10_000;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   const headers = {
     Accept: "application/vnd.github+json",
     "User-Agent": "CNB-Tools-UpdateInstaller",
   };
   let data: any;
   try {
-    const res = await axios.get(RELEASE_API_URL, { headers, proxy: false, timeout: 8000 });
-    data = res.data;
-  } catch {
-    const res = await axios.get(RELEASE_API_URL, { headers, timeout: 8000 });
-    data = res.data;
+    const res = await fetchFn(RELEASE_API_URL, {
+      headers,
+      signal: controller.signal,
+      redirect: "follow",
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`);
+    }
+    data = await res.json();
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`请求超时（${timeoutMs}ms）`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
   const assets = Array.isArray(data?.assets) ? data.assets : [];
   return pickAssetForPlatform(assets, process.platform);
 }
 
-/** 流式下载资产到指定路径，边下边回调进度；完成后按 sha256（若有）校验完整性 */
+/** 流式下载资产到指定路径（滑动空闲超时），边下边回调进度；完成后按 sha256（若有）校验完整性 */
 export async function downloadAsset(
   asset: UpdateAsset,
   filePath: string,
   onProgress?: (p: DownloadProgress) => void,
+  opts?: { fetchImpl?: FetchLike; idleTimeoutMs?: number },
 ): Promise<DownloadResult> {
-  const headers = { "User-Agent": "CNB-Tools-UpdateInstaller" };
-  let res: any;
-  try {
-    res = await axios.get(asset.downloadUrl, {
-      headers,
-      responseType: "stream",
-      proxy: false,
-      timeout: 60_000,
-    });
-  } catch {
-    res = await axios.get(asset.downloadUrl, {
-      headers,
-      responseType: "stream",
-      timeout: 60_000,
-    });
+  const fetchFn = opts?.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  if (typeof fetchFn !== "function") {
+    throw new Error("当前运行环境缺少可用的 fetch 实现");
   }
+  const idleTimeoutMs = opts?.idleTimeoutMs ?? 60_000;
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let out: fs.WriteStream | null = null;
 
-  await new Promise<void>((resolve, reject) => {
-    const total = Number(res.headers?.["content-length"]) || asset.size;
+  const resetIdleTimer = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      if (reader) {
+        void reader.cancel(new Error("下载超时")).catch(() => {});
+      }
+    }, idleTimeoutMs);
+  };
+
+  const cleanupPartial = () => {
+    try {
+      out?.destroy();
+    } catch {
+      /* ignore */
+    }
+    try {
+      fs.rmSync(filePath, { force: true });
+    } catch {
+      /* 清理残缺文件失败忽略 */
+    }
+  };
+
+  resetIdleTimer();
+  try {
+    const res = await fetchFn(asset.downloadUrl, {
+      headers: { "User-Agent": "CNB-Tools-UpdateInstaller" },
+      signal: controller.signal,
+      redirect: "follow",
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`);
+    }
+    if (!res.body) {
+      throw new Error("下载响应缺少数据流");
+    }
+
+    const total = Number(res.headers?.get("content-length")) || asset.size;
     const hash = asset.sha256 ? createHash("sha256") : null;
     let received = 0;
     let lastReported = -1;
-    let settled = false;
-    const out = fs.createWriteStream(filePath);
 
-    const fail = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      try {
-        out.destroy();
-      } catch {
-        /* ignore */
-      }
-      try {
-        fs.rmSync(filePath, { force: true });
-      } catch {
-        /* 清理残缺文件失败忽略 */
-      }
-      reject(err);
-    };
+    out = fs.createWriteStream(filePath);
+    const writeErrorPromise = new Promise<never>((_, reject) => {
+      out!.once("error", reject);
+    });
 
-    res.data.on("data", (chunk: Buffer | string) => {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    reader = res.body.getReader();
+    let streamDone = false;
+    while (!streamDone) {
+      resetIdleTimer();
+      const chunk = await Promise.race([reader.read(), writeErrorPromise]);
+      if (timedOut) {
+        throw new Error(`下载超时（连续 ${Math.round(idleTimeoutMs / 1000)}s 无数据）`);
+      }
+      if (chunk.done) {
+        streamDone = true;
+        break;
+      }
+      const value = chunk.value;
+      if (!value || value.byteLength === 0) continue;
+      const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
       if (hash) hash.update(buf);
       received += buf.length;
       const percent = total ? Math.min(100, Math.round((received / total) * 100)) : 0;
@@ -302,28 +358,55 @@ export async function downloadAsset(
         lastReported = percent;
         onProgress({ received, total, percent });
       }
-    });
-    res.data.pipe(out);
-    out.on("finish", () => {
-      if (settled) return;
-      settled = true;
-      if (hash && asset.sha256) {
-        const actual = hash.digest("hex");
-        if (actual !== asset.sha256) {
-          try {
-            fs.rmSync(filePath, { force: true });
-          } catch {
-            /* 清理失败忽略 */
-          }
-          reject(new Error("下载文件校验失败（sha256 不匹配），已删除临时文件"));
-          return;
-        }
+      if (!out.write(buf)) {
+        await new Promise<void>((resolve, reject) => {
+          const onDrain = () => {
+            out!.off("error", onErr);
+            resolve();
+          };
+          const onErr = (err: Error) => {
+            out!.off("drain", onDrain);
+            reject(err);
+          };
+          out!.once("drain", onDrain);
+          out!.once("error", onErr);
+        });
       }
-      resolve();
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const onFinish = () => {
+        out!.off("error", onErr);
+        resolve();
+      };
+      const onErr = (err: Error) => {
+        out!.off("finish", onFinish);
+        reject(err);
+      };
+      out!.once("finish", onFinish);
+      out!.once("error", onErr);
+      out!.end();
     });
-    out.on("error", fail);
-    res.data.on("error", fail);
-  });
+
+    if (hash && asset.sha256) {
+      const actual = hash.digest("hex");
+      if (actual !== asset.sha256) {
+        cleanupPartial();
+        throw new Error("下载文件校验失败（sha256 不匹配），已删除临时文件");
+      }
+    }
+  } catch (err) {
+    if (reader) {
+      void reader.cancel().catch(() => {});
+    }
+    cleanupPartial();
+    if (timedOut) {
+      throw new Error(`下载超时（连续 ${Math.round(idleTimeoutMs / 1000)}s 无数据）`);
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   return { filePath, size: fs.statSync(filePath).size };
 }
@@ -335,10 +418,10 @@ export async function downloadAsset(
  * 两个目录都不可写时抛错（由调用方提示走 Release 页）。
  */
 export async function downloadUpdateAsset(
-  opts: { preferredDir: string; fallbackDir: string },
+  opts: { preferredDir: string; fallbackDir: string; fetchImpl?: FetchLike },
   onProgress?: (p: DownloadProgress) => void,
 ): Promise<DownloadResult> {
-  const asset = await fetchLatestAsset();
+  const asset = await fetchLatestAsset({ fetchImpl: opts.fetchImpl });
   const fileName = process.platform === "darwin" ? MAC_ASSET_NAME : WIN_TEMP_NAME;
   const target =
     resolveDownloadTarget(opts.preferredDir, fileName) ||
@@ -352,7 +435,7 @@ export async function downloadUpdateAsset(
   } catch {
     /* 删除失败忽略，覆盖写兜底 */
   }
-  return downloadAsset(asset, target, onProgress);
+  return downloadAsset(asset, target, onProgress, { fetchImpl: opts.fetchImpl });
 }
 
 /**

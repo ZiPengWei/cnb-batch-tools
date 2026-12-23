@@ -4,6 +4,7 @@ import {
   dialog,
   ipcMain,
   nativeTheme,
+  net,
   Notification,
   safeStorage,
   shell,
@@ -211,6 +212,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps) {
                 path.dirname(process.execPath)
               : app.getPath("temp"),
           fallbackDir: app.getPath("downloads"),
+          fetchImpl: (url, init) => net.fetch(url, init),
         },
         (p: DownloadProgress) => pushUpdateDownload(p)
       );

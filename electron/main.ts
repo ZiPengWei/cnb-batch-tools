@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   dialog,
   nativeTheme,
+  net,
   Notification,
   safeStorage,
 } from "electron";
@@ -118,7 +119,9 @@ async function runUpdateCheck() {
     error: "",
   });
   try {
-    const rel = await fetchLatestRelease();
+    const rel = await fetchLatestRelease({
+      fetchImpl: (url, init) => net.fetch(url, init),
+    });
     pushUpdateStatus({
       checking: false,
       current,

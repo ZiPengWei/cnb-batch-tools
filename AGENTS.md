@@ -72,11 +72,11 @@
   - 内含重试/退避逻辑（429/5xx）；axios 实例统一 `Accept: application/json` 头与 `proxy: false`，勿移除。
   - 登录过期探测：响应拦截器捕获业务请求 401 → 延迟复核 `GET /user`，确认失效触发 `onAuthExpired`（一次过期只触发一次，set-auth 成功后重置）；带 `_authVerify` 标记的凭证校验请求自身 401 不触发（手动连接/静默重连属正常业务错误）。`getBranchesFriendly` 的权威诊断（/user 复核失败）也会直接触发。
 - `src/main/services/updateChecker.ts`
-  - 检查 GitHub `releases/latest` 是否有新版本（语义化版本比较；直连失败后走环境代理重试）。
+  - 检查 GitHub `releases/latest` 是否有新版本（语义化版本比较；通过主进程注入 Electron `net.fetch` 自动遵循系统代理）。
   - 主进程启动 3 秒后首次检查，之后每 6 小时一次；结果经 `cnb:update-status` 推送渲染层，仅提示不强制更新。
 - `src/main/services/updateInstaller.ts`
   - 应用内更新（手写轻量方案，不用 electron-updater：portable exe 不支持其自动替换、macOS 未签名不可用 Squirrel）。
-  - 下载：按平台从 Release assets 匹配 `CNB-Tools.exe/.dmg`，axios stream 下载 + 进度推送（`cnb:update-download`），GitHub asset sha256 digest 校验完整性；Windows 优先下载到 exe 同目录（`PORTABLE_EXECUTABLE_DIR`），不可写降级下载目录。
+  - 下载：按平台从 Release assets 匹配 `CNB-Tools.exe/.dmg`，通过主进程注入 Electron `net.fetch` 自动遵循系统代理流式下载（滑动空闲超时）+ 进度推送（`cnb:update-download`），GitHub asset sha256 digest 校验完整性；Windows 优先下载到 exe 同目录（`PORTABLE_EXECUTABLE_DIR`），不可写降级下载目录。
   - 安装 Windows：生成纯 ASCII 替换脚本（`%~dp0` 引用自身目录规避中文路径编码问题）等旧进程退出后 move 覆盖 + 重启；目录不可写抛错由调用方降级。
   - 安装 macOS：`resolveMacInstallDir` 静默决策安装目录（原地可替换则原地；从 dmg 内/转译路径运行或目录不可写时自动搬装到 `/Applications`，失败退 `~/Applications`，全不可写才抛错）→ `hdiutil attach` → `replaceMacApp`（复制 .app 为临时名 → 双 rename 原子替换，目标无旧版跳过备份；旧版保留 `.old` 供回滚，换入失败自动回滚原位）→ 清 quarantine → 删 dmg → 延迟 `open` 新版；搬装成功经主进程发系统通知；启动时 `cleanupMacOldBundle` 清理上次备份。
 - `src/main/services/mergeService.ts`
